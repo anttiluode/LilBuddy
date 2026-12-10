@@ -170,6 +170,17 @@ tracks what the text is about, not whether it is any good.
 - It now wakes from "A new day in my notebook. I can think about whatever I like." instead of "I just woke up."
   (once, that became "2026-05-14 is the last day of my life").
 
+**It can speak first** (Sol's idea). Until now it could think and answer but never start a conversation. After each
+thought the model now makes a choice: the notebook so far, plus a note to itself that is never written into the
+notebook ("should I keep thinking quietly, tell Antti about this, or ask Antti something? I will"), and the shares of
+its next word, *keep* / *tell* / *ask*. If *tell* or *ask* wins with at least half (`act_min`), it writes a short
+message into the chat on its own. An *ask* pauses its thinking until the answer comes, or for five minutes
+(`ask_wait`). Both go into the notebook as real events (`⟦said⟧`, `⟦asked⟧`). Nothing is scheduled; the only rule is a
+rate limit, at least 8 thoughts after the last message either way (`act_gap`). Every thought shows its three shares,
+so later we can look at whether the frame predicts when it chooses to speak. The *may speak* switch turns it off.
+How often it chooses to speak on the real model is not known yet: the word *keep* comes first in the note, which may
+favour it.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 

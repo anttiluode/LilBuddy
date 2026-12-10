@@ -3,7 +3,7 @@
     GET  /          the page
     GET  /state     snapshot of the mind (polled by the page)
     POST /say       {"text": ..., "mode": "ask" | "tell"}
-    POST /control   {"think": bool, "foresight": bool, "dose": float, "pace": float, "rho": float}
+    POST /control   {"think": bool, "foresight": bool, "speak": bool, "dose": float, "pace": float, "rho": float}
 """
 import json
 import os
@@ -44,7 +44,7 @@ def make_handler(mind):
                 mind.submit("tell" if data.get("mode") == "tell" else "ask", data.get("text", ""))
                 return self._send(200, '{"ok": true}')
             if self.path == "/control":
-                mind.control(**{k: v for k, v in data.items() if k in ("think", "foresight", "dose", "pace", "rho")})
+                mind.control(**{k: v for k, v in data.items() if k in ("think", "foresight", "speak", "dose", "pace", "rho")})
                 return self._send(200, '{"ok": true}')
             self._send(404, "{}")
     return H

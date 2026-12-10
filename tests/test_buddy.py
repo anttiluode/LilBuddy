@@ -167,6 +167,30 @@ if br and brain.tok.decode(br[-1:]).endswith("["):                       # after
 assert all("(" not in ln for ln in m.notebook.split("Coming back to something I was thinking about earlier")[1:2])
 print("5c. the mark is banned from its first committed piece; no bracket right after a newline: ok")
 
+# 5d. it may speak on its own: the model's keep / tell / ask choice, rate-limited; an ask waits for the answer
+act = m._choose(m._context())
+assert set(act) == {"think", "tell", "ask"} and abs(sum(act.values()) - 1) < 0.01
+real_choose = m._choose
+m.cfg.act_gap, n_chat = 0, len(m.chat)
+m._choose = lambda ids: {"think": 0.0, "tell": 1.0, "ask": 0.0}
+m.step()
+assert m.chat[-1].get("own") == "tell" and len(m.chat) == n_chat + 1 and REAL + "said" in m.notebook
+assert m.thoughts[-1]["act"]["tell"] == 1.0
+m._choose = lambda ids: {"think": 0.0, "tell": 0.0, "ask": 1.0}
+m.step()
+assert m.chat[-1].get("own") == "ask" and m.snapshot()["waiting"] and REAL + "asked" in m.notebook
+n_th = len(m.thoughts)
+assert m.step() is False and len(m.thoughts) == n_th and m.status == "waiting for an answer"
+m.submit("ask", "my answer")
+m.step()
+assert not m.snapshot()["waiting"] and m.chat[-1]["role"] == "buddy" and m.chat[-2]["text"] == "my answer"
+m._choose = lambda ids: {"think": 1.0, "tell": 0.0, "ask": 0.0}
+n_chat = len(m.chat)
+m.step()
+assert len(m.chat) == n_chat                                            # it chose to keep thinking: nothing said
+m._choose, m.cfg.act_gap = real_choose, Config.act_gap
+print("5d. it chooses keep / tell / ask itself; tell speaks, ask waits for the answer: ok")
+
 # 6. a message interrupts a thought mid-way
 m.submit("ask", "hello")
 toks = generate(brain, m._context(), 50, should_stop=lambda: not m.inbox.empty())

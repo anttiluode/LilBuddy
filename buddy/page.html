@@ -97,6 +97,7 @@ button:hover { filter: brightness(1.05); }
   <div class="controls">
     <label><input type="checkbox" id="think" checked> think</label>
     <label><input type="checkbox" id="foresight" checked> foresight</label>
+    <label title="after each thought it may choose, by itself, to tell or ask you something"><input type="checkbox" id="speak" checked> may speak</label>
     <label>push <input type="range" id="dose" min="0" max="1" step="0.05"><span id="doseV"></span></label>
     <label>pace <input type="range" id="pace" min="0" max="10" step="0.5"><span id="paceV"></span>s</label>
     <label><input type="checkbox" id="showImag" checked> imagined futures</label>
@@ -165,7 +166,7 @@ function say(mode) {
 $("ask").onclick = () => say("ask");
 $("tell").onclick = () => say("tell");
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); say("ask"); } });
-for (const id of ["think", "foresight"]) $(id).onchange = e => post("/control", {[id]: e.target.checked});
+for (const id of ["think", "foresight", "speak"]) $(id).onchange = e => post("/control", {[id]: e.target.checked});
 for (const id of ["dose", "pace"]) $(id).oninput = e => { $(id + "V").textContent = e.target.value; post("/control", {[id]: parseFloat(e.target.value)}); };
 $("showImag").onchange = () => { lastKey = ""; };
 function tokens(toks) {
@@ -178,10 +179,12 @@ function pillClass(s) {
   if (s.startsWith("steering")) return "pill steer";
   if (s === "wandering") return "pill wander";
   if (["thinking", "foreseeing", "replying"].includes(s)) return "pill thinking";
+  if (["telling", "asking", "waiting for an answer"].includes(s)) return "pill steer";
   return "pill";
 }
 let lastState = null;
 const f2 = v => v == null ? "–" : v.toFixed(2);
+const actTxt = th => th.act ? ` | chose: keep ${f2(th.act.think)} · tell ${f2(th.act.tell)} · ask ${f2(th.act.ask)}` : "";
 const asText = {
   thoughts(st) {
     const labels = Object.fromEntries(st.threads.map(t => [t.id, t.label]));
@@ -193,14 +196,14 @@ const asText = {
         prev = th.thread;
       }
       out.push(`[${th.kind} | foreseen ${f2(th.presence_foreseen)} | push ${f2(th.gain)} | present ${f2(th.presence)}` +
-        (th.sameness == null ? "" : ` | same ${f2(th.sameness)}`) + (th.ended_entry ? " | ended the entry" : "") + (th.dialogue ? " | imagined conversation" : "") + "]");
+        (th.sameness == null ? "" : ` | same ${f2(th.sameness)}`) + (th.ended_entry ? " | ended the entry" : "") + (th.dialogue ? " | imagined conversation" : "") + actTxt(th) + "]");
       out.push(th.tokens.map(t => t[0]).join("").trim());
       if (showImag && th.imagined) out.push(`(imagined, discarded: ${th.imagined.trim()})`);
     }
     return out.join("\n").trim();
   },
   chat(st) {
-    return st.chat.map(c => `${c.role === "user" ? (c.tell ? `${st.user || "You"} (showed)` : (st.user || "You")) : "LilBuddy"} · ${c.t || ""}\n${c.text}`).join("\n\n");
+    return st.chat.map(c => `${c.role === "user" ? (c.tell ? `${st.user || "You"} (showed)` : (st.user || "You")) : (c.own === "ask" ? "LilBuddy (asked on its own)" : c.own ? "LilBuddy (on its own)" : "LilBuddy")} · ${c.t || ""}\n${c.text}`).join("\n\n");
   },
   threads(st) {
     const ws = (k, a) => a && a.length ? `\n     ${k}: ${a.slice(0, 5).join(", ")}` : "";
@@ -233,7 +236,7 @@ function render(st) {
   lastState = st;
   $("status").textContent = st.status; $("status").className = pillClass(st.status);
   if (!controlsInit) {
-    $("think").checked = st.thinking; $("foresight").checked = st.foresight;
+    $("think").checked = st.thinking; $("foresight").checked = st.foresight; $("speak").checked = st.speak;
     $("dose").value = st.dose; $("doseV").textContent = st.dose; $("pace").value = st.pace; $("paceV").textContent = st.pace;
     controlsInit = true;
   }
@@ -269,6 +272,7 @@ function render(st) {
         `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span>` +
         (th.sameness == null ? "" : `<span title="how much this thought's gist resembles the previous one">same ${th.sameness.toFixed(2)}</span>`) +
         (th.ended_entry ? `<span title="it chose to end here; the next thought opens a new entry">· ended the entry</span>` : "") +
+        (th.act ? `<span title="its own choice after this thought: keep thinking, tell you, or ask you (shares of the three)">· keep ${f2(th.act.think)} tell ${f2(th.act.tell)} ask ${f2(th.act.ask)}</span>` : "") +
         (th.dialogue ? `<span class="dlg" title="Someone speaks in this thought, but LilBuddy wrote it: an imagined conversation. Real ones are marked ⟦heard⟧ in its notebook, a mark it cannot write.">· imagined conversation</span>` : "") +
         `</div>` +
         `<div class="txt">${tokens(th.tokens)}</div>` +
@@ -279,7 +283,7 @@ function render(st) {
     if (!userScrolled) el.scrollTop = el.scrollHeight;
   }
   $("chat").innerHTML = st.chat.map(c => `<div class="msg ${c.role === "user" ? "user" : "buddy"}${c.tell ? " tell" : ""}">` +
-    `<small>${c.role === "user" ? (c.tell ? "you showed it" : "you") : "lilbuddy"} · ${esc(c.t || "")}</small>${esc(c.text)}</div>`).join("");
+    `<small>${c.role === "user" ? (c.tell ? "you showed it" : "you") : (c.own === "ask" ? "lilbuddy asks, on its own" : c.own ? "lilbuddy, on its own" : "lilbuddy")} · ${esc(c.t || "")}</small>${esc(c.text)}</div>`).join("");
   $("chat").scrollTop = $("chat").scrollHeight;
   $("threads").innerHTML = st.threads.slice().reverse().map(t => `<li class="${t.status}"><span class="lab">${esc(t.label)}</span>` +
     `<span class="st">${t.status}${t.returns ? " ↺" + t.returns : ""} · ${t.chunks}</span></li>`).join("");

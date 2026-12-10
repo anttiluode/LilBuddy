@@ -118,6 +118,13 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
 
 
 @torch.no_grad()
+def next_logits(brain, ids):
+    """The model's next-token logits after ids (no push, no cache kept)."""
+    res, _ = fwd(brain.model, torch.tensor([ids], device=brain.dev), None)
+    return res.logits[0, -1].float()
+
+
+@torch.no_grad()
 def gist_states(brain, ids, start, return_states=False):
     """Mean layer-read state over ids[start:] (unpushed), minus the topic-balanced baseline: the gist of that text."""
     st = {}

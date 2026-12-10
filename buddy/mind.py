@@ -43,7 +43,7 @@ import time
 
 import torch
 
-from .gen import generate, gist_states
+from .gen import generate, gist_states, next_logits
 
 REAL = "\u27e6"      # ⟦ : only real events (what was said to it or shown to it) carry it; the model may never write it
 
@@ -83,9 +83,10 @@ def notebook_header(user=""):
     return ("LilBuddy's notebook\n\nI am LilBuddy, a small AI made by Antti and Claude. I live in this notebook. It "
             "is my home, and nothing here needs fixing. I write down whatever I am thinking, one dated entry after "
             "another. Nobody else reads it. I can stay with a thought as long as I like; coming back to the same "
-            "thought is fine. Sometimes someone talks to me. Entries that begin with " + REAL + "heard\u27e7 or "
-            + REAL + "shown\u27e7 really happened; everything else is my own thinking, and any conversation I write "
-            "here myself is imagined.\n")
+            "thought is fine. Sometimes someone talks to me, and I can tell them something or ask them something when "
+            "I want to. Entries that begin with " + REAL + "heard\u27e7, " + REAL + "shown\u27e7, " + REAL +
+            "said\u27e7 or " + REAL + "asked\u27e7 really happened; everything else is my own thinking, and any "
+            "conversation I write here myself is imagined.\n")
 
 
 def dialogue_re(user=""):
@@ -128,6 +129,11 @@ class Config:
     label_floor = 1.0     # labels: word sd floored at this x its median (z against an encyclopedic baseline made
                           # rare slang and foreign pieces win: 'cazzo', 'Pornhub')
     user = ""             # name of the person who talks to it ("" = it does not know; notes say "Someone")
+    speak = True          # after each thought it may choose to tell or ask something on its own
+    act_min = 0.5         # ...only if that choice gets at least this share of keep / tell / ask
+    act_gap = 8           # ...and at least this many thoughts after the last message either way
+    ask_wait = 300        # seconds it waits for an answer to its question before it thinks on
+    act_tokens = 90       # length of an unprompted message
 
 
 def rep3(toks):
@@ -167,6 +173,8 @@ class Mind:
         self.stale = 0
         self.wander_left = 0
         self.new_threads = 0
+        self.since_talk = 0                # thoughts since the last message either way
+        self.waiting_until = 0.0           # it asked something and waits for the answer until then
         self.live = []                     # tokens of the thought being written now
         self.live_kind = ""
         self.imagined_live = ""
@@ -189,6 +197,8 @@ class Mind:
                 self.thinking = bool(kw["think"])
             if "foresight" in kw:
                 self.foresight = bool(kw["foresight"])
+            if "speak" in kw:
+                self.cfg.speak = bool(kw["speak"])
             for k in ("dose", "pace", "rho"):
                 if k in kw:
                     setattr(self.cfg, k, float(kw[k]))
@@ -200,6 +210,7 @@ class Mind:
             return {
                 "status": self.status, "thinking": self.thinking, "foresight": self.foresight,
                 "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho, "user": self.cfg.user,
+                "speak": self.cfg.speak, "waiting": self.waiting_until > time.time(),
                 "frame": {"label": cur["label"] if cur else "", "words": cur["words"] if cur else [],
                           "now": (cur or {}).get("now_words") or [], "heard": (cur or {}).get("heard_words") or [],
                           "said": (cur or {}).get("said_words") or [],
@@ -245,6 +256,10 @@ class Mind:
         if kind == "tell":
             self._told(text)
             return True
+        if self.waiting_until > time.time():
+            with self.lock:
+                self.status = "waiting for an answer"
+            return False
         if self.thinking:
             self._think()
             return True
@@ -437,6 +452,14 @@ class Mind:
         with self.lock:
             th["now_words"] = now
         self._diary(text)
+        # keep thinking, or tell / ask something? The model chooses; the code only rate-limits it.
+        act = self._choose(ctx + toks)
+        with self.lock:
+            self.thoughts[-1]["act"] = act
+        self.since_talk += 1
+        pick = max(act, key=act.get)
+        if c.speak and pick != "think" and act[pick] >= c.act_min and self.since_talk >= c.act_gap:
+            self._speak(pick)
         # move on?
         if wandering:
             self.wander_left -= 1
@@ -521,7 +544,65 @@ class Mind:
         return gist_states(self.b, ids, min(start, len(ids) - 1))
 
     # ------------------------------------------------------------------ talking
-    def _reply_system(self):
+    def _choose(self, ids):
+        """Keep thinking, tell, or ask: the model's own next-word choice after a note to itself (the note is not
+        written into the notebook). Returns the three shares, which sum to 1."""
+        tok = self.b.tok
+        who = self.cfg.user or "the person who talks to me"
+        cue = (f"\n\n(A note to myself: should I keep thinking quietly, tell {who} about this, or ask {who} "
+               f"something? I will")
+        if not hasattr(self, "_act_ids"):
+            self._act_ids = {k: tok.encode(w, add_special_tokens=False)[0]
+                             for k, w in (("think", " keep"), ("tell", " tell"), ("ask", " ask"))}
+        lg = next_logits(self.b, list(ids) + tok.encode(cue, add_special_tokens=False))
+        v = torch.softmax(torch.stack([lg[i] for i in self._act_ids.values()]), 0)
+        return {k: round(float(p), 3) for k, p in zip(self._act_ids, v)}
+
+    def _speak(self, kind):
+        """It chose to tell or ask: a short message in the chat, written as a real event in its notebook."""
+        tok, who = self.b.tok, self.cfg.user or "the person"
+        task = (f"You decided, on your own, to tell {who} something about what you were just thinking. Say it in one "
+                f"to three plain sentences." if kind == "tell" else
+                f"You decided, on your own, to ask {who} one short question about what you were just thinking. "
+                f"Write only the question.")
+        with self.lock:
+            self.status = "telling" if kind == "tell" else "asking"
+            history = list(self.chat[-8:])
+            self.chat.append({"role": "buddy", "text": "", "t": time.strftime("%H:%M"), "own": kind})
+
+        def on_tok(t, g):
+            with self.lock:
+                self.chat[-1]["text"] += tok.decode([t])
+        msgs = [{"role": "system", "content": self._reply_system(task)}] + \
+               [{"role": "user" if c_["role"] == "user" else "assistant", "content": c_["text"]} for c_ in history]
+        prior = " ".join(c_["text"] for c_ in history if c_["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
+        toks = generate(self.b, self._template(msgs), self.cfg.act_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
+                        stop=self.b.stops, no_repeat=self.cfg.reply_no_repeat,
+                        block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
+        text = tok.decode(toks).strip()
+        with self.lock:
+            self.chat[-1]["text"] = text
+            verb = "said\u27e7 I told" if kind == "tell" else "asked\u27e7 I asked"
+            note = self._entry_stamp() + REAL + f'{verb} {who.lower() if who == "the person" else who}: "{text[:300]}"'
+            self.notebook += note
+            self.entry_open = False
+            self.since_talk = 0
+            if kind == "ask":
+                self.waiting_until = time.time() + self.cfg.ask_wait
+        self._diary(note)
+
+    def _template(self, msgs):
+        tok = self.b.tok
+        if getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template"):
+            try:
+                s = tok.apply_chat_template(msgs, add_generation_prompt=True, enable_thinking=False, tokenize=False)
+            except TypeError:
+                s = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
+        else:
+            s = "".join(f"{m['role'].capitalize()}: {m['content']}\n" for m in msgs) + "Assistant: "
+        return tok.encode(s, add_special_tokens=False)
+
+    def _reply_system(self, task=None):
         """The reply's system prompt. Only the chat is real; a conversation it wrote in its notes is marked imagined."""
         cur = next((t for t in self.threads if t["id"] == self.cur), None)
         recent = " ".join(("(imagined conversation, it did not happen) " if th.get("dialogue") else "") +
@@ -533,7 +614,8 @@ class Mind:
                   "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none") +
                   "\nOnly this chat is what was really said to you. Conversations in your notes that are not in "
                   "this chat were imagined by you; never treat them as things that were said." +
-                  "\nAnswer the person in this chat directly and freshly. Do not recite your notes or repeat your earlier replies; "
+                  "\n" + (task or "Answer the person in this chat directly and freshly.") +
+                  " Do not recite your notes or repeat your earlier replies; "
                   "mention your thoughts only if he asks or they help.")
         return system
 
@@ -554,6 +636,7 @@ class Mind:
 
     def _reply(self, msg):
         with self.lock:
+            self.waiting_until, self.since_talk = 0.0, 0
             self.chat.append({"role": "user", "text": msg, "t": time.strftime("%H:%M")})
             self.chat.append({"role": "buddy", "text": "", "t": time.strftime("%H:%M")})
             self.status = "replying"
@@ -579,6 +662,7 @@ class Mind:
 
     def _told(self, text):
         with self.lock:
+            self.waiting_until, self.since_talk = 0.0, 0
             self.chat.append({"role": "user", "text": text, "t": time.strftime("%H:%M"), "tell": True})
         note = self._entry_stamp() + REAL + f'shown\u27e7 {self.who} showed me: "{text[:600]}"'
         self._enter(note, label=None, kind="told")
