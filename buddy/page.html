@@ -38,7 +38,7 @@ main { display: grid; grid-template-columns: 280px minmax(0, 1fr) 360px; gap: 16
 @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr) 340px; } .col-left { grid-column: 1 / -1; } }
 @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px 16px; } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-.card h2 { font: 600 11px/1 var(--sans); letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+.card h2 { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 600 11px/1 var(--sans); letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
   margin: 0 0 10px; }
 .frame-label { font: 500 21px/1.25 var(--serif); margin-bottom: 10px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -73,6 +73,9 @@ textarea { width: 100%; min-height: 64px; resize: vertical; background: var(--bg
 .row { display: flex; gap: 8px; margin-top: 8px; }
 button { font: 600 13px var(--sans); border: 1px solid var(--line); background: var(--panel); color: var(--ink);
   border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.copy { font: 600 10px/1 var(--sans); letter-spacing: .8px; text-transform: uppercase; padding: 5px 8px;
+  color: var(--muted); background: transparent; }
+button.copy.done { color: var(--calm); border-color: var(--calm); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button:hover { filter: brightness(1.05); }
 .threads { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -94,6 +97,7 @@ button:hover { filter: brightness(1.05); }
     <label>push <input type="range" id="dose" min="0" max="1" step="0.05"><span id="doseV"></span></label>
     <label>pace <input type="range" id="pace" min="0" max="10" step="0.5"><span id="paceV"></span>s</label>
     <label><input type="checkbox" id="showImag" checked> imagined futures</label>
+    <button class="copy" data-copy="all" title="Copy frame, thoughts, conversation and threads">copy all</button>
   </div>
 </header>
 <main>
@@ -119,14 +123,14 @@ button:hover { filter: brightness(1.05); }
   </section>
   <section>
     <div class="card">
-      <h2>Private thoughts</h2>
+      <h2>Private thoughts <button class="copy" data-copy="thoughts" title="Copy the thoughts shown (with imagined futures if shown)">copy</button></h2>
       <div id="stream"></div>
       <div class="legend"><span class="sw"></span> shading = written under a push</div>
     </div>
   </section>
   <section>
     <div class="card">
-      <h2>Conversation</h2>
+      <h2>Conversation <button class="copy" data-copy="chat">copy</button></h2>
       <div id="chat"></div>
       <textarea id="input" placeholder="Ask it something, or tell it something to think about…"></textarea>
       <div class="row">
@@ -135,7 +139,7 @@ button:hover { filter: brightness(1.05); }
       </div>
     </div>
     <div class="card">
-      <h2>Threads</h2>
+      <h2>Threads <button class="copy" data-copy="threads">copy</button></h2>
       <ul class="threads" id="threads"></ul>
     </div>
   </section>
@@ -172,7 +176,54 @@ function pillClass(s) {
   if (["thinking", "foreseeing", "replying"].includes(s)) return "pill thinking";
   return "pill";
 }
+let lastState = null;
+const f2 = v => v == null ? "–" : v.toFixed(2);
+const asText = {
+  thoughts(st) {
+    const labels = Object.fromEntries(st.threads.map(t => [t.id, t.label]));
+    const showImag = $("showImag").checked;
+    let out = [], prev;
+    for (const th of st.thoughts) {
+      if (th.thread !== prev) {
+        out.push(th.thread == null ? "\n--- wandering ---" : `\n--- thread ${th.thread} · ${labels[th.thread] || ""} ---`);
+        prev = th.thread;
+      }
+      out.push(`[${th.kind} | foreseen ${f2(th.presence_foreseen)} | push ${f2(th.gain)} | present ${f2(th.presence)}` +
+        (th.sameness == null ? "" : ` | same ${f2(th.sameness)}`) + (th.ended_entry ? " | ended the entry" : "") + "]");
+      out.push(th.tokens.map(t => t[0]).join("").trim());
+      if (showImag && th.imagined) out.push(`(imagined, discarded: ${th.imagined.trim()})`);
+    }
+    return out.join("\n").trim();
+  },
+  chat(st) {
+    return st.chat.map(c => `${c.role === "user" ? (c.tell ? "Antti (showed)" : "Antti") : "LilBuddy"} · ${c.t || ""}\n${c.text}`).join("\n\n");
+  },
+  threads(st) {
+    return st.threads.map(t => `${t.id}. ${t.label} — ${t.status}${t.returns ? ", returned " + t.returns + "x" : ""}, ${t.chunks} thoughts, started ${t.started}`).join("\n");
+  },
+  all(st) {
+    return `LilBuddy — ${new Date().toLocaleString()}\n\nCURRENT FRAME: ${st.frame.label}\nframe words: ${(st.frame.words || []).join(", ")}\n` +
+      `foreseen ${f2(st.presence_foreseen)} | present ${f2(st.presence)} | push ${f2(st.gain)}\nactive concepts: ${(st.concepts || []).join(", ")}\n\n` +
+      `PRIVATE THOUGHTS\n${this.thoughts(st)}\n\nCONVERSATION\n${this.chat(st)}\n\nTHREADS\n${this.threads(st)}`;
+  },
+};
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (e2) {}
+    ta.remove(); return ok;
+  }
+}
+document.querySelectorAll("button.copy").forEach(b => b.onclick = async () => {
+  if (!lastState) return;
+  const ok = await copyText(asText[b.dataset.copy](lastState));
+  const old = b.textContent; b.textContent = ok ? "copied" : "failed"; b.classList.toggle("done", ok);
+  setTimeout(() => { b.textContent = old; b.classList.remove("done"); }, 1200);
+});
 function render(st) {
+  lastState = st;
   $("status").textContent = st.status; $("status").className = pillClass(st.status);
   if (!controlsInit) {
     $("think").checked = st.thinking; $("foresight").checked = st.foresight;
