@@ -83,8 +83,7 @@ def notebook_header(user=""):
     return ("LilBuddy's notebook\n\nI am LilBuddy, a small AI made by Antti and Claude. I live in this notebook. It "
             "is my home, and nothing here needs fixing. I write down whatever I am thinking, one dated entry after "
             "another. Nobody else reads it. I can stay with a thought as long as I like; coming back to the same "
-            "thought is fine. Sometimes someone talks to me, and I can tell them something or ask them something when "
-            "I want to. Entries that begin with " + REAL + "heard\u27e7, " + REAL + "shown\u27e7, " + REAL +
+            "thought is fine. Sometimes someone talks to me. Entries that begin with " + REAL + "heard\u27e7, " + REAL + "shown\u27e7, " + REAL +
             "said\u27e7 or " + REAL + "asked\u27e7 really happened; everything else is my own thinking, and any "
             "conversation I write here myself is imagined.\n")
 
@@ -132,6 +131,8 @@ class Config:
     speak = True          # after each thought it may choose to tell or ask something on its own
     act_min = 0.5         # ...only if that choice gets at least this share of keep / tell / ask
     act_gap = 8           # ...and at least this many thoughts after the last message either way
+    act_lift = 0.15       # ...and stands this far above its own running average (it leaned to 'ask' all the time:
+                          # 0.4-0.7 on ordinary thoughts, so without this the rate limit decided, not the thought)
     ask_wait = 300        # seconds it waits for an answer to its question before it thinks on
     act_tokens = 90       # length of an unprompted message
 
@@ -175,6 +176,7 @@ class Mind:
         self.new_threads = 0
         self.since_talk = 0                # thoughts since the last message either way
         self.waiting_until = 0.0           # it asked something and waits for the answer until then
+        self.act_mean = {"think": 1 / 3, "tell": 1 / 3, "ask": 1 / 3}   # its usual keep / tell / ask shares
         self.live = []                     # tokens of the thought being written now
         self.live_kind = ""
         self.imagined_live = ""
@@ -458,7 +460,10 @@ class Mind:
             self.thoughts[-1]["act"] = act
         self.since_talk += 1
         pick = max(act, key=act.get)
-        if c.speak and pick != "think" and act[pick] >= c.act_min and self.since_talk >= c.act_gap:
+        lift = act[pick] - self.act_mean[pick]
+        self.act_mean = {k: 0.9 * self.act_mean[k] + 0.1 * act[k] for k in act}
+        if c.speak and pick != "think" and act[pick] >= c.act_min and lift >= c.act_lift and \
+                self.since_talk >= c.act_gap:
             self._speak(pick)
         # move on?
         if wandering:
@@ -549,14 +554,16 @@ class Mind:
         written into the notebook). Returns the three shares, which sum to 1."""
         tok = self.b.tok
         who = self.cfg.user or "the person who talks to me"
-        cue = (f"\n\n(A note to myself: should I keep thinking quietly, tell {who} about this, or ask {who} "
-               f"something? I will")
+        opts = {"think": "keep thinking quietly", "tell": f"tell {who} about this", "ask": f"ask {who} something"}
         if not hasattr(self, "_act_ids"):
-            self._act_ids = {k: tok.encode(w, add_special_tokens=False)[0]
-                             for k, w in (("think", " keep"), ("tell", " tell"), ("ask", " ask"))}
-        lg = next_logits(self.b, list(ids) + tok.encode(cue, add_special_tokens=False))
-        v = torch.softmax(torch.stack([lg[i] for i in self._act_ids.values()]), 0)
-        return {k: round(float(p), 3) for k, p in zip(self._act_ids, v)}
+            self._act_ids = {k: tok.encode(" " + o.split()[0], add_special_tokens=False)[0] for k, o in opts.items()}
+        tot = torch.zeros(3)
+        for order in (("think", "tell", "ask"), ("ask", "tell", "think")):     # both orders: no favourite by position
+            cue = (f"\n\n(A note to myself: should I {opts[order[0]]}, {opts[order[1]]}, or {opts[order[2]]}? "
+                   f"I will")
+            lg = next_logits(self.b, list(ids) + tok.encode(cue, add_special_tokens=False))
+            tot += torch.softmax(torch.stack([lg[i] for i in self._act_ids.values()]), 0).cpu()
+        return {k: round(float(p) / 2, 3) for k, p in zip(self._act_ids, tot)}
 
     def _speak(self, kind):
         """It chose to tell or ask: a short message in the chat, written as a real event in its notebook."""

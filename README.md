@@ -178,8 +178,11 @@ message into the chat on its own. An *ask* pauses its thinking until the answer 
 (`ask_wait`). Both go into the notebook as real events (`⟦said⟧`, `⟦asked⟧`). Nothing is scheduled; the only rule is a
 rate limit, at least 8 thoughts after the last message either way (`act_gap`). Every thought shows its three shares,
 so later we can look at whether the frame predicts when it chooses to speak. The *may speak* switch turns it off.
-How often it chooses to speak on the real model is not known yet: the word *keep* comes first in the note, which may
-favour it.
+On the real model it leaned to *ask* on ordinary thoughts (0.4 to 0.7), so in the first version the rate limit
+decided when it spoke, not the thought. Now the choice is asked in both orders and averaged (no favourite by
+position), and it speaks only when the winning share is also 0.15 above its own running average (`act_lift`): when
+this thought is more ask-like than its usual thoughts. The header no longer says it can ask "when it wants to"; that
+line had it musing about whether to ask someone a question.
 
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
