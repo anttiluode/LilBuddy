@@ -1,0 +1,113 @@
+"""Plumbing checks on a tiny random model (CPU, under a minute). They check the machinery, not the mind.
+    python tests/test_buddy.py [--ssai ../SelfSteeringAI]
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import urllib.request
+
+import torch
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+ssai = sys.argv[sys.argv.index("--ssai") + 1] if "--ssai" in sys.argv else os.path.join(HERE, "..", "SelfSteeringAI")
+
+from buddy.brain import load, ss_path  # noqa: E402
+ss_path(ssai)
+from buddy.gen import generate, gist_states  # noqa: E402
+from buddy.mind import Mind, Config  # noqa: E402
+from buddy.server import serve  # noqa: E402
+
+
+class A:
+    model, ssai, orl, device, dtype, smoke = "smoke", ssai, "/none", "cpu", "float32", True
+    cache = tempfile.mkdtemp()
+
+
+brain = load(A, say=lambda s: None)
+ids = list(range(5, 40))
+
+# 1. greedy generation without a push = the model's own argmax continuation
+g = generate(brain, ids, 6, temp=0.0, rep_penalty=None, stop=set())
+x = list(ids)
+for t in g:
+    with torch.no_grad():
+        x.append(int(brain.model(input_ids=torch.tensor([x])).logits[0, -1].argmax()))
+assert g == x[len(ids):], (g, x[len(ids):])
+print("1. unpushed greedy generation = the model's own argmax: ok")
+
+# 2. a push changes what is written; zero gain changes nothing
+v = torch.randn(brain.model.config.hidden_size)
+v = v / v.norm()
+g0 = generate(brain, ids, 6, vec=v, gain=0.0, temp=0.0, rep_penalty=None, stop=set())
+g1 = generate(brain, ids, 6, vec=v, gain=50.0, temp=0.0, rep_penalty=None, stop=set())
+assert g0 == g and g1 != g
+print("2. gain 0 changes nothing; a push changes the writing: ok")
+
+# 3. the gist of a text is the mean read-layer state minus the baseline; presence of a frame in itself = 1
+G = gist_states(brain, ids, 10)
+cfg = Config()
+cfg.chunk, cfg.imagine, cfg.max_chunks, cfg.pace, cfg.reply_tokens = 8, 5, 2, 0.0, 8
+d = tempfile.mkdtemp()
+m = Mind(brain, cfg, d, say=lambda s: None)
+assert abs(m._presence(G, G) - 1.0) < 1e-5
+print("3. a frame is fully present in itself: ok")
+
+# 4. thinking: thoughts accumulate, threads end and new ones begin, it returns to an old one
+for _ in range(16):
+    m.step()
+st = m.snapshot()
+assert len(m.thoughts) == 16
+assert len(m.threads) >= 3, [t["status"] for t in m.threads]
+assert any(t["status"] in ("unfinished", "exhausted") for t in m.threads)
+print(f"4. 16 thoughts, {len(m.threads)} threads ({', '.join(t['status'] for t in m.threads)}): ok")
+
+# 5. talking: ask gets a reply and starts a new thread; tell starts one without a reply
+n_th = len(m.threads)
+m.submit("ask", "What were you thinking about?")
+m.step()
+assert m.chat[-1]["role"] == "buddy" and m.chat[-2]["text"] == "What were you thinking about?"
+assert len(m.threads) == n_th + 1 and m.threads[-1]["kind"] == "talk"
+m.submit("tell", "A dragonfly predicts where its prey will be.")
+m.step()
+assert m.chat[-1].get("tell") and m.threads[-1]["kind"] == "told" and "dragonfly" in m.notebook
+print("5. ask -> reply + new thread; tell -> no reply + new thread: ok")
+
+# 6. a message interrupts a thought mid-way
+m.submit("ask", "hello")
+toks = generate(brain, m._context(), 50, should_stop=lambda: not m.inbox.empty())
+assert toks == []
+m.step()
+print("6. a waiting message stops the thought before it starts: ok")
+
+# 7. it remembers its life across a restart
+m.save()
+m2 = Mind(brain, cfg, d, say=lambda s: None)
+assert len(m2.threads) == len(m.threads) and m2.notebook == m.notebook[-200000:] and m2.cur == m.cur
+assert torch.allclose(m2.D.cpu(), m.D.cpu())
+print("7. restarted mind has the same threads, notebook and frame: ok")
+
+# 8. the web server: page, state, say, control
+srv = serve(m2, port=0)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{port}"
+assert b"LilBuddy" in urllib.request.urlopen(base + "/").read()
+st = json.loads(urllib.request.urlopen(base + "/state").read())
+assert {"frame", "thoughts", "threads", "chat", "status"} <= set(st)
+
+
+def post(p, body):
+    r = urllib.request.Request(base + p, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(r).read())
+
+
+assert post("/control", {"dose": 0.3, "think": False})["ok"] and m2.cfg.dose == 0.3 and not m2.thinking
+assert post("/say", {"text": "hi", "mode": "ask"})["ok"] and not m2.inbox.empty()
+srv.shutdown()
+print("8. web server: page, state, say, control: ok")
+shutil.rmtree(d, ignore_errors=True)
+print("all checks passed")

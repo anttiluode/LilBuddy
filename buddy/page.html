@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LilBuddy</title>
+<style>
+:root {
+  --bg: #f6f4ef; --panel: #fffdf8; --ink: #1d1c1a; --muted: #77726a; --line: #e4dfd5;
+  --accent: #c2502b; --accent-soft: rgba(194, 80, 43, .14); --calm: #2f6f6a; --calm-soft: rgba(47, 111, 106, .12);
+  --warn: #9a6a00; --chip: #efeae0; --imag: #9a948a;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, "Segoe UI", system-ui, sans-serif;
+  --serif: "Iowan Old Style", Georgia, "Times New Roman", serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161513; --panel: #1f1d1a; --ink: #ece7de; --muted: #9a9389; --line: #33302b;
+    --accent: #e0774f; --accent-soft: rgba(224, 119, 79, .22); --calm: #6fb7ae; --calm-soft: rgba(111, 183, 174, .16);
+    --warn: #d9a441; --chip: #2a2723; --imag: #7c766d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; padding: 14px 20px;
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+h1 { font: 600 22px/1 var(--serif); margin: 0; letter-spacing: .2px; }
+.pill { font: 600 12px/1 var(--sans); padding: 6px 10px; border-radius: 999px; background: var(--chip);
+  color: var(--muted); text-transform: lowercase; }
+.pill.thinking { background: var(--calm-soft); color: var(--calm); }
+.pill.steer { background: var(--accent-soft); color: var(--accent); }
+.pill.wander { background: var(--chip); color: var(--warn); }
+.controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-left: auto; font-size: 13px;
+  color: var(--muted); }
+.controls label { display: flex; gap: 6px; align-items: center; }
+input[type=range] { width: 90px; accent-color: var(--accent); }
+main { display: grid; grid-template-columns: 280px minmax(0, 1fr) 360px; gap: 16px; padding: 16px 20px; }
+@media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr) 340px; } .col-left { grid-column: 1 / -1; } }
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px 16px; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+.card h2 { font: 600 11px/1 var(--sans); letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+  margin: 0 0 10px; }
+.frame-label { font: 500 21px/1.25 var(--serif); margin-bottom: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--chip); padding: 3px 9px; border-radius: 6px; font-size: 13px; }
+.meter { margin: 10px 0 2px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+.bar { height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; position: relative; }
+.bar i { display: block; height: 100%; background: var(--calm); border-radius: 3px; transition: width .4s; }
+.bar.push i { background: var(--accent); }
+.bar .tick { position: absolute; top: -2px; width: 2px; height: 10px; background: var(--muted); opacity: .6; }
+.note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+#stream { height: calc(100vh - 150px); overflow-y: auto; padding-right: 4px; }
+@media (max-width: 760px) { #stream { height: 60vh; } }
+.thought { padding: 10px 0 12px; border-bottom: 1px dashed var(--line); }
+.meta { font: 12px/1.4 var(--mono); color: var(--muted); margin-bottom: 4px; display: flex; gap: 12px; flex-wrap: wrap; }
+.txt { font: 16px/1.6 var(--serif); white-space: pre-wrap; word-wrap: break-word; }
+.txt span { border-radius: 3px; }
+.imag { font: italic 13px/1.5 var(--serif); color: var(--imag); margin-top: 6px; padding-left: 10px;
+  border-left: 2px solid var(--line); white-space: pre-wrap; }
+.imag b { font: 600 10px/1 var(--sans); letter-spacing: .8px; text-transform: uppercase; font-style: normal; margin-right: 6px; }
+.newthread { margin: 18px 0 6px; font: 600 11px/1 var(--sans); letter-spacing: 1px; text-transform: uppercase; color: var(--calm); }
+.live .txt { opacity: .85; }
+.live .txt::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+#chat { max-height: 52vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.msg { padding: 8px 11px; border-radius: 10px; max-width: 92%; white-space: pre-wrap; word-wrap: break-word; }
+.msg.user { align-self: flex-end; background: var(--calm-soft); }
+.msg.user.tell { background: var(--chip); font-style: italic; }
+.msg.buddy { align-self: flex-start; background: var(--chip); font-family: var(--serif); font-size: 16px; }
+.msg small { display: block; color: var(--muted); font: 11px var(--sans); margin-bottom: 2px; }
+textarea { width: 100%; min-height: 64px; resize: vertical; background: var(--bg); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 15px/1.4 var(--sans); }
+.row { display: flex; gap: 8px; margin-top: 8px; }
+button { font: 600 13px var(--sans); border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:hover { filter: brightness(1.05); }
+.threads { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.threads li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.threads .st { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.threads .active .st { color: var(--calm); font-weight: 600; }
+.threads .exhausted .lab { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+.legend { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LilBuddy</h1>
+  <span id="status" class="pill">connecting</span>
+  <div class="controls">
+    <label><input type="checkbox" id="think" checked> think</label>
+    <label><input type="checkbox" id="foresight" checked> foresight</label>
+    <label>push <input type="range" id="dose" min="0" max="1" step="0.05"><span id="doseV"></span></label>
+    <label>pace <input type="range" id="pace" min="0" max="10" step="0.5"><span id="paceV"></span>s</label>
+    <label><input type="checkbox" id="showImag" checked> imagined futures</label>
+  </div>
+</header>
+<main>
+  <section class="col-left">
+    <div class="card">
+      <h2>Current frame</h2>
+      <div class="frame-label" id="frameLabel">…</div>
+      <div class="chips" id="frameWords"></div>
+      <div class="meter"><span>foreseen: frame in the next moments</span><span id="pfV">–</span></div>
+      <div class="bar" id="pfBar"><i style="width:0"></i><span class="tick" id="rhoTick"></span></div>
+      <div class="meter"><span>last thought: frame present</span><span id="pV">–</span></div>
+      <div class="bar"><i id="pBar" style="width:0"></i></div>
+      <div class="meter"><span>push (steering back)</span><span id="gV">–</span></div>
+      <div class="bar push"><i id="gBar" style="width:0"></i></div>
+      <div class="note">It looks ahead before each thought. If the foreseen future drifts below the tick, it pushes its
+        frame back into the "later" channel while it writes.</div>
+    </div>
+    <div class="card">
+      <h2>Active concepts</h2>
+      <div class="chips" id="concepts"></div>
+      <div class="note">The J-lens words most unusually present in the thought it just wrote.</div>
+    </div>
+  </section>
+  <section>
+    <div class="card">
+      <h2>Private thoughts</h2>
+      <div id="stream"></div>
+      <div class="legend"><span class="sw"></span> shading = written under a push</div>
+    </div>
+  </section>
+  <section>
+    <div class="card">
+      <h2>Conversation</h2>
+      <div id="chat"></div>
+      <textarea id="input" placeholder="Ask it something, or tell it something to think about…"></textarea>
+      <div class="row">
+        <button class="primary" id="ask">Ask</button>
+        <button id="tell" title="Put this into its notebook without asking for a reply">Tell (no reply)</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Threads</h2>
+      <ul class="threads" id="threads"></ul>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+let lastKey = "", userScrolled = false, controlsInit = false;
+$("stream").addEventListener("scroll", e => {
+  const el = e.target; userScrolled = el.scrollTop + el.clientHeight < el.scrollHeight - 40;
+});
+function post(path, body) {
+  return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+}
+function say(mode) {
+  const t = $("input").value.trim(); if (!t) return;
+  post("/say", {text: t, mode}); $("input").value = "";
+}
+$("ask").onclick = () => say("ask");
+$("tell").onclick = () => say("tell");
+$("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); say("ask"); } });
+for (const id of ["think", "foresight"]) $(id).onchange = e => post("/control", {[id]: e.target.checked});
+for (const id of ["dose", "pace"]) $(id).oninput = e => { $(id + "V").textContent = e.target.value; post("/control", {[id]: parseFloat(e.target.value)}); };
+$("showImag").onchange = () => { lastKey = ""; };
+function tokens(toks) {
+  return toks.map(([t, g]) => g > 0
+    ? `<span style="background: rgba(194,80,43,${Math.min(0.5, 0.12 + g * 0.6).toFixed(2)})">${esc(t)}</span>`
+    : esc(t)).join("");
+}
+function bar(el, v) { el.style.width = (v == null ? 0 : Math.max(0, Math.min(1, v)) * 100) + "%"; }
+function pillClass(s) {
+  if (s.startsWith("steering")) return "pill steer";
+  if (s === "wandering") return "pill wander";
+  if (["thinking", "foreseeing", "replying"].includes(s)) return "pill thinking";
+  return "pill";
+}
+function render(st) {
+  $("status").textContent = st.status; $("status").className = pillClass(st.status);
+  if (!controlsInit) {
+    $("think").checked = st.thinking; $("foresight").checked = st.foresight;
+    $("dose").value = st.dose; $("doseV").textContent = st.dose; $("pace").value = st.pace; $("paceV").textContent = st.pace;
+    controlsInit = true;
+  }
+  $("rhoTick").style.left = Math.min(100, st.rho * 100) + "%";
+  $("frameLabel").textContent = st.frame.label || "…";
+  $("frameWords").innerHTML = (st.frame.words || []).map(w => `<span class="chip">${esc(w)}</span>`).join("");
+  $("pfV").textContent = st.presence_foreseen == null ? "–" : st.presence_foreseen.toFixed(2);
+  bar($("pfBar").querySelector("i"), st.presence_foreseen);
+  $("pV").textContent = st.presence == null ? "–" : st.presence.toFixed(2); bar($("pBar"), st.presence);
+  $("gV").textContent = st.gain == null ? "–" : st.gain.toFixed(2); bar($("gBar"), st.gain == null ? 0 : st.gain / Math.max(st.dose, 0.01));
+  $("concepts").innerHTML = (st.concepts || []).map(w => `<span class="chip">${esc(w)}</span>`).join("");
+  // thoughts
+  const key = st.thoughts.length + "|" + (st.thoughts.length ? st.thoughts[st.thoughts.length - 1].id : "") + "|" +
+    st.live.length + "|" + $("showImag").checked;
+  if (key !== lastKey) {
+    lastKey = key;
+    const showImag = $("showImag").checked;
+    let html = "", prevThread = null;
+    const labels = Object.fromEntries(st.threads.map(t => [t.id, t.label]));
+    for (const th of st.thoughts) {
+      if (th.thread !== prevThread) {
+        html += th.thread == null ? `<div class="newthread" style="color:var(--warn)">wandering</div>`
+          : `<div class="newthread">thread ${th.thread} · ${esc(labels[th.thread] || "")}</div>`;
+        prevThread = th.thread;
+      }
+      const pf = th.presence_foreseen == null ? "" : `foreseen ${th.presence_foreseen.toFixed(2)}`;
+      html += `<div class="thought"><div class="meta"><span>${esc(th.kind)}</span><span>${pf}</span>` +
+        `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span></div>` +
+        `<div class="txt">${tokens(th.tokens)}</div>` +
+        (showImag && th.imagined ? `<div class="imag"><b>imagined, discarded</b>${esc(th.imagined)}</div>` : "") + `</div>`;
+    }
+    if (st.live.length) html += `<div class="thought live"><div class="meta"><span>${esc(st.live_kind)}</span></div><div class="txt">${tokens(st.live)}</div></div>`;
+    const el = $("stream"); el.innerHTML = html;
+    if (!userScrolled) el.scrollTop = el.scrollHeight;
+  }
+  $("chat").innerHTML = st.chat.map(c => `<div class="msg ${c.role === "user" ? "user" : "buddy"}${c.tell ? " tell" : ""}">` +
+    `<small>${c.role === "user" ? (c.tell ? "you showed it" : "you") : "lilbuddy"} · ${esc(c.t || "")}</small>${esc(c.text)}</div>`).join("");
+  $("chat").scrollTop = $("chat").scrollHeight;
+  $("threads").innerHTML = st.threads.slice().reverse().map(t => `<li class="${t.status}"><span class="lab">${esc(t.label)}</span>` +
+    `<span class="st">${t.status}${t.returns ? " ↺" + t.returns : ""} · ${t.chunks}</span></li>`).join("");
+}
+async function poll() {
+  try { render(await (await fetch("/state")).json()); }
+  catch (e) { $("status").textContent = "disconnected"; $("status").className = "pill"; }
+  setTimeout(poll, 500);
+}
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,110 @@
+# LilBuddy
+
+A small AI on your own computer that keeps thinking between messages, and that you can watch think.
+
+It is a frozen Qwen3-1.7B (nothing is trained) with a private notebook it writes in when nobody is talking to it, a
+**frame of mind** that persists, a **silent look-ahead** before each thought, and a **push** that brings it back to its
+thread when it sees itself about to drift. You can ask it things, show it things, or leave it alone and watch where its
+thoughts go. It remembers its life across restarts.
+
+Not a claim of consciousness, not a competitor to frontier models: a different way of running an existing small model,
+built only from pieces measured in the repos next to this one.
+
+## Run it
+
+It sits next to the repos it uses (on Antti's disk, `D:\anttiluode\`):
+
+```
+D:\anttiluode\LilBuddy                    this repo
+D:\anttiluode\SelfSteeringAI              code (ss/), and runs\Qwen3-1.7B\v2\baseline.pt + rotations.pt
+D:\anttiluode\OffsetResolvedJspaceLens    runs\Qwen3-1.7B\slices.pt (the lens)
+```
+
+```
+cd D:\anttiluode\LilBuddy
+python3.13 tests\test_buddy.py        plumbing checks on a tiny model (under a minute)
+python3.13 lilbuddy.py                wakes it up and opens http://127.0.0.1:7860
+```
+
+- `python3.13 lilbuddy.py --steps 6` prints six thoughts in the terminal, no web page.
+- `--fresh` starts a new life (the old one is kept in `state_old_<time>\`).
+- If SelfSteeringAI's baseline or rotation is missing, it computes them once into `cache\`.
+
+## What you see
+
+- **Current frame**: the gist of the thread it is on, shown as the J-lens words that stand out in it. Under it, three
+  bars:
+  - **foreseen**: how much of the frame is in the next moments it imagined (1 = as present as when the thread began);
+  - **last thought**: how much of the frame is in what it actually wrote;
+  - **push**: how hard it is steering back.
+- **Active concepts**: the J-lens words most unusually present in the thought it just wrote.
+- **Private thoughts**: its notebook, thought by thought, streaming as it writes.
+  - Text written under a push is shaded.
+  - Under each thought, in grey, is the future it imagined and threw away.
+  - Thread changes and wandering are marked.
+- **Conversation**: **Ask** interrupts its thinking and gets a reply. **Tell (no reply)** puts something into its
+  notebook for it to think about.
+- **Threads**: what it has been thinking about. A thread can be active, unfinished (put aside), exhausted (it looped
+  or ran dry), or returned to (↺).
+- **Controls**: pause thinking, foresight on/off, push strength, pace (seconds between thoughts; raise it if the GPU
+  should rest).
+
+## How it works
+
+One thought (~40 tokens) at a time, while nobody is talking to it (`buddy/mind.py`):
+
+1. **Frame.** The gist of the current thread: the mean layer-15 state of the text that started it, minus a
+   topic-balanced baseline (SelfSteeringAI v2's frame). It drifts slowly with each thought that stays on it
+   (`D ← 0.85 D + 0.15 gist`): it changes less than its contents.
+2. **Foresee.** Before each thought it imagines the next 24 tokens silently (greedy, unsteered) and throws them away,
+   keeping only how present the frame is in them: `p = ⟨gist(imagined), D⟩ / ⟨D, D⟩`.
+3. **Steer, only if needed.** If the foreseen future drifts (`p < 0.6`), the thought is written with a push along
+   `unit(D R)` at layer 9: the frame carried through SelfSteeringAI's rotation from layer 15 into layer 9's "later"
+   channel. The strength is `dose × (1 − p / 0.6)`. Otherwise there is no push.
+4. **Write and read.** It samples the thought (temperature 0.8), then reads its active concepts through the J-lens.
+5. **Move on.** These are plain rules, not learned, and this is the open problem:
+   - a thread is **exhausted** when it loops (more than 25% of 3-grams repeat) or nothing new comes (active concepts
+     overlap more than 80% with the previous thought, three times in a row);
+   - a thread is put aside **unfinished** after 10 thoughts;
+   - then it **wanders**: two thoughts with no push and hotter sampling, and a new thread starts where the wandering
+     went;
+   - every third new thread instead **returns** to an unfinished one (the least revisited first), with a cue line and
+     its stored frame pushed again.
+
+When you speak, its reply prompt holds its current frame, its last private thoughts and its unfinished threads, so
+"what were you thinking about?" has a true answer. The exchange is written into its notebook and becomes a new thread.
+
+Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
+record of everything it has thought.
+
+## What each piece rests on
+
+| piece | measured in | result |
+|---|---|---|
+| reading what it thinks about (J-lens, layer 15) | OffsetResolvedJspaceLens, SelfSteeringAI | z-scored readout against a topic-balanced baseline |
+| the rotation, layer 15 → layer 9 later-perp | MathematicalQualiaClaude2, SelfSteeringAI v2 R0 | held-out topic words cos 0.27 → 0.90 (random planes 0.03) |
+| the frame as a push in the "later" channel | SelfSteeringAI v2 | topic kept 68% (closed loop) to 88% (open loop) after an interruption, vs 20% |
+| looking ahead to see a drift | InnerSpeech2 Build 3 | 48 silent tokens predicted the 100-token drift 95% (much of it because the look-ahead is the same greedy path) |
+| the future as a *direction* | InnerSpeech2 Build 3 | does **not** work (subtracting an on-topic future erases the topic), so LilBuddy uses foresight only to decide *when* |
+| a learned slow blur as the frame | InnerSpeech2 Build 2 | does **not** work (it learned the genre, not the thread), so the frame here is the plain gist, not a trained field |
+
+**Not measured yet, as a whole:** whether this loop makes better thoughts than plain sampling, how often the
+thread-switching rules pick sensible moments, or what a long life looks like. That is what running it is for.
+
+## Limits
+
+- A 1.7B model's private thoughts are often plain, and sometimes loop or wander off into nothing. The frame and push
+  keep a thread, but they do not make it deep.
+- Thread switching, wandering and returning are hand-written rules. Choosing a worthwhile new trajectory is the
+  unsolved part.
+- It thinks continuously while awake, so the GPU stays busy. Use the pace slider or untick "think".
+- Steering vectors are known engineering (ActAdd and related work). What is put together here, and not found
+  elsewhere as far as we know: the model's own self-read frame, carried by a J-space rotation into the "later"
+  channel, triggered by a silent look-ahead, inside a persistent loop you can watch.
+
+## Credits
+
+Antti Luode (PerceptionLab): the idea of a little buddy that keeps thinking, and the frame. Sol (ChatGPT) and Neon
+(Gemini): the end-game sketch and the guard rails. Claude (Opus 5.5): the code. Built on SelfSteeringAI, InnerSpeech2,
+OffsetResolvedJspaceLens and MathematicalQualiaClaude2; the J-lens from Gurnee et al. and the rotation from Murphy &
+Brostow (2026).

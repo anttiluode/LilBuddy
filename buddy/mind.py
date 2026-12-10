@@ -1,0 +1,415 @@
+"""LilBuddy's mind: a frozen Qwen that keeps thinking between messages, in a private notebook, holding a frame.
+
+The loop, one "thought" (a chunk of ~40 tokens) at a time, while nobody is talking to it:
+
+    frame      the gist of the current thread: mean layer-15 state of the text that started it, minus the
+               topic-balanced baseline (SelfSteeringAI v2's D15). Shown as words through the J-lens. It drifts slowly
+               with each thought that stays on it (D <- 0.85 D + 0.15 gist): it changes less than its contents.
+    foresee    before each thought, imagine the next 24 tokens silently (greedy, unsteered, discarded) and measure how
+               much of the frame is in them: presence p = <gist(imagined), D> / <D, D>  (1 = as present as when the
+               thread began).
+    steer      if the foreseen future is drifting (p < 0.6), write this thought with a push along unit(D R) at layer 9
+               (the rotation into the "later" channel), gain = dose * clip(1 - p / 0.6, 0, 1). Otherwise no push.
+               Foresight decides WHEN, the frame decides WHAT, the rotation decides HOW (InnerSpeech2 Build 3).
+    write      sample the thought (temperature 0.8). Tokens are shown shaded by the push they were written under.
+    read       its active concepts: the top J-lens words of the thought it just wrote.
+    move on    rules, not learned (stated plainly, because this is the unsolved part):
+                 a thread is EXHAUSTED when it loops (3-gram repeats > 25%) or nothing new comes (active concepts
+                 overlap > 80% with the previous thought, three times in a row); it is put aside UNFINISHED after
+                 max_chunks thoughts. Then the mind WANDERS (two thoughts, no push, hotter sampling) and a new thread
+                 starts from where the wandering went. Every third new thread instead RETURNS to an unfinished one
+                 (the least revisited, oldest first): a cue line, and that thread's stored frame is pushed again.
+
+When Antti speaks:
+    ask   the thinking stops mid-thought, it answers in the chat. Its system prompt holds its current frame, its last
+          private thoughts and its unfinished threads, so "what were you thinking about?" has a true answer. The
+          exchange is then written into the notebook and becomes a new thread.
+    tell  the text is written into the notebook as something it was shown (no reply) and becomes a new thread.
+
+Everything persists in state/ (notebook, chat, threads and their frames, a plain-text diary), so it remembers its
+life across restarts.
+"""
+import json
+import os
+import queue
+import re
+import threading
+import time
+
+import torch
+
+from .gen import generate, gist_states
+
+PERSONA = ("You are LilBuddy, a small AI that lives on Antti's home computer (a frozen Qwen model with a private "
+           "notebook and a frame of mind that persists between messages). You keep thinking on your own between "
+           "messages. Be warm, plain and honest; do not pretend to feelings or abilities you do not have.")
+NOTEBOOK_PROMPT = ("This is your private notebook. Nobody else reads it. Write your own thoughts in the first person, "
+                   "plainly, one after another, following whatever is on your mind.")
+
+
+class Config:
+    chunk = 40            # tokens per thought
+    imagine = 24          # tokens of silent look-ahead
+    dose = 0.6            # max push, x mean |h| at the push layer
+    rho = 0.6             # foreseen presence below which it steers
+    beta = 0.15           # frame drift per on-frame thought
+    temp = 0.8
+    wander_temp = 1.05
+    top_p = 0.92
+    max_chunks = 10       # thoughts before a thread is put aside
+    wander_chunks = 2
+    return_every = 3      # every n-th new thread returns to an old one
+    notebook_tokens = 700 # notebook context kept for thinking
+    pace = 1.0            # seconds between thoughts
+    reply_tokens = 220
+
+
+def rep3(toks):
+    if len(toks) < 4:
+        return 0.0
+    grams = [tuple(toks[i:i + 3]) for i in range(len(toks) - 2)]
+    seen, r = set(), 0
+    for g in grams:
+        r += g in seen
+        seen.add(g)
+    return r / len(grams)
+
+
+class Mind:
+    def __init__(self, brain, cfg=None, state_dir="state", say=print):
+        self.b, self.cfg, self.dir, self.say = brain, cfg or Config(), state_dir, say
+        os.makedirs(state_dir, exist_ok=True)
+        self.lock = threading.Lock()
+        self.inbox = queue.Queue()
+        self.thinking = True
+        self.foresight = True
+        self.status = "starting"
+        self.notebook = ""                 # the private text, all of it (only the tail is used as context)
+        self.thoughts = []                 # [{id, thread, tokens:[(text, gain)], presence_foreseen, presence, gain,
+                                           #   concepts, imagined, kind}]
+        self.chat = []                     # [{role, text}]
+        self.threads = []                  # [{id, label, words, status, chunks, started}]
+        self.frames = {}                   # thread id -> D (cpu tensor)
+        self.cur = None                    # current thread id
+        self.D = None                      # current frame (device tensor)
+        self.prev_concepts = None
+        self.stale = 0
+        self.wander_left = 0
+        self.new_threads = 0
+        self.live = []                     # tokens of the thought being written now
+        self.live_kind = ""
+        self.imagined_live = ""
+        self._stop = threading.Event()
+        self.load()
+        if self.D is None:
+            self._open_thread("(waking up)", self._gist_text(self.notebook[-2000:] or "I just woke up."),
+                              kind="new")
+        self.status = "idle"
+
+    # ------------------------------------------------------------------ public API (thread-safe)
+    def submit(self, kind, text):
+        text = (text or "").strip()
+        if text:
+            self.inbox.put((kind, text))
+
+    def control(self, **kw):
+        with self.lock:
+            if "think" in kw:
+                self.thinking = bool(kw["think"])
+            if "foresight" in kw:
+                self.foresight = bool(kw["foresight"])
+            for k in ("dose", "pace", "rho"):
+                if k in kw:
+                    setattr(self.cfg, k, float(kw[k]))
+
+    def snapshot(self, n_thoughts=40):
+        with self.lock:
+            cur = next((t for t in self.threads if t["id"] == self.cur), None)
+            last = self.thoughts[-1] if self.thoughts else {}
+            return {
+                "status": self.status, "thinking": self.thinking, "foresight": self.foresight,
+                "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho,
+                "frame": {"label": cur["label"] if cur else "", "words": cur["words"] if cur else [],
+                          "thread": self.cur, "chunks": cur["chunks"] if cur else 0},
+                "presence_foreseen": last.get("presence_foreseen"), "presence": last.get("presence"),
+                "gain": last.get("gain"), "concepts": last.get("concepts", []),
+                "thoughts": self.thoughts[-n_thoughts:], "live": list(self.live), "live_kind": self.live_kind,
+                "imagined_live": self.imagined_live,
+                "threads": list(self.threads), "chat": self.chat[-30:],
+            }
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    # ------------------------------------------------------------------ the loop
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                worked = self.step()
+            except Exception as e:                       # keep living; show the error
+                self.say(f"[mind] error: {e!r}")
+                with self.lock:
+                    self.status = f"error: {e}"
+                time.sleep(2)
+                continue
+            if not worked:
+                time.sleep(0.2)
+            elif self.inbox.empty():
+                time.sleep(self.cfg.pace)
+
+    def step(self):
+        """One unit of work: answer a message if there is one, else one thought (if thinking is on)."""
+        try:
+            kind, text = self.inbox.get_nowait()
+        except queue.Empty:
+            kind = None
+        if kind == "ask":
+            self._reply(text)
+            return True
+        if kind == "tell":
+            self._told(text)
+            return True
+        if self.thinking:
+            self._think()
+            return True
+        with self.lock:
+            self.status = "resting"
+        return False
+
+    # ------------------------------------------------------------------ thinking
+    def _context(self):
+        """Notebook prompt + the tail of the notebook, as token ids (assistant turn = the notebook)."""
+        from ss.model_io import build
+        tok = self.b.tok
+        tail = self.notebook
+        ids = tok.encode(tail, add_special_tokens=False) if tail else []
+        if len(ids) > self.cfg.notebook_tokens:
+            tail = tok.decode(ids[-self.cfg.notebook_tokens:])
+            m = re.search(r"[.!?\n]\s", tail)                 # start at a sentence boundary
+            if m and m.end() < len(tail) // 2:
+                tail = tail[m.end():]
+        recent = "\n".join(f"{'Antti' if c['role'] == 'user' else 'You'}: {c['text'][:200]}" for c in self.chat[-4:])
+        user = NOTEBOOK_PROMPT + (f"\n\nRecent conversation with Antti:\n{recent}" if recent else "")
+        ids, _ = build(tok, user, tail)
+        return ids
+
+    def _push_vec(self, D):
+        from ss.lens import unit
+        return unit(D.float() @ self.b.R)
+
+    def _presence(self, G, D):
+        return float((G * D).sum() / (D * D).sum().clamp_min(1e-12))
+
+    def _think(self):
+        c = self.cfg
+        wandering = self.wander_left > 0
+        ctx = self._context()
+        # foresee: a silent, unsteered look-ahead, thrown away
+        pf, imagined = None, ""
+        gain = 0.0
+        if self.foresight and not wandering:
+            with self.lock:
+                self.status = "foreseeing"
+            im = generate(self.b, ctx, c.imagine, temp=0.0, should_stop=lambda: not self.inbox.empty())
+            if im:
+                G = gist_states(self.b, ctx + im, len(ctx))
+                pf = self._presence(G, self.D)
+                imagined = self.b.tok.decode(im)
+                gain = c.dose * max(0.0, min(1.0, 1.0 - pf / c.rho)) if pf < c.rho else 0.0
+            with self.lock:
+                self.imagined_live = imagined
+        # write the thought
+        vec = self._push_vec(self.D) if gain > 0 else None
+        with self.lock:
+            self.status = "wandering" if wandering else ("steering back" if gain > 0 else "thinking")
+            self.live, self.live_kind = [], self.status
+
+        def on_tok(t, g):
+            with self.lock:
+                self.live.append((self.b.tok.decode([t]), g))
+        toks = generate(self.b, ctx, c.chunk, vec=vec, gain=gain, temp=c.wander_temp if wandering else c.temp,
+                        top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty())
+        if not toks:
+            with self.lock:
+                self.live = []
+            return
+        text = self.b.tok.decode(toks)
+        G, H = gist_states(self.b, ctx + toks, len(ctx), return_states=True)
+        p = self._presence(G, self.D)
+        concepts = self.b.reader.frame(H, 10)[2]
+        r3 = rep3(toks)
+        novelty = 1.0 if self.prev_concepts is None else \
+            1 - len(set(concepts) & set(self.prev_concepts)) / max(1, len(set(concepts) | set(self.prev_concepts)))
+        self.prev_concepts = concepts
+        with self.lock:
+            self.notebook += text
+            th = next(t for t in self.threads if t["id"] == self.cur)
+            if not wandering:
+                th["chunks"] += 1
+            self.thoughts.append({"id": len(self.thoughts), "thread": None if wandering else self.cur,
+                                  "kind": self.live_kind,
+                                  "tokens": [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
+                                  "presence_foreseen": None if pf is None else round(pf, 3),
+                                  "presence": round(p, 3), "gain": round(gain, 3), "concepts": concepts,
+                                  "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3)})
+            self.live = []
+            if not wandering and p > 0.5:
+                self.D = (1 - c.beta) * self.D + c.beta * G        # the frame changes less than its contents
+        self._diary(text)
+        # move on?
+        if wandering:
+            self.wander_left -= 1
+            if self.wander_left == 0:
+                self._after_wander(G)
+        else:
+            self.stale = self.stale + 1 if novelty < 0.2 else 0
+            th = next(t for t in self.threads if t["id"] == self.cur)
+            if r3 > 0.25 or self.stale >= 3:
+                self._end_thread("exhausted")
+                self.wander_left = c.wander_chunks
+            elif th["chunks"] >= c.max_chunks:
+                self._end_thread("unfinished")
+                self.wander_left = c.wander_chunks
+        self.save()
+
+    def _after_wander(self, G):
+        """A new thread starts where the wandering went, or (every return_every-th time) an old one comes back."""
+        self.new_threads += 1
+        old = [t for t in self.threads if t["status"] == "unfinished"]
+        if old and self.new_threads % self.cfg.return_every == 0:
+            t = min(old, key=lambda x: (x.get("returns", 0), x["id"]))     # the least revisited, oldest first
+            cue = f"\n\nComing back to something I was thinking about earlier ({t['label']}): "
+            with self.lock:
+                self.notebook += cue
+                t["status"] = "active"
+                t["returns"] = t.get("returns", 0) + 1
+                self.cur = t["id"]
+                self.D = self.frames[t["id"]].to(self.b.dev)
+                self.prev_concepts, self.stale = None, 0
+            self._diary(cue)
+            return
+        self._open_thread(None, G, kind="new")
+
+    # ------------------------------------------------------------------ threads
+    def _label(self, D):
+        """The frame as words: top J-lens words of (baseline + D)."""
+        w = self.b.reader.frame((self.b.mu + D)[None].float(), 6)[2]
+        return w
+
+    def _open_thread(self, label, G, kind):
+        words = self._label(G)
+        with self.lock:
+            tid = len(self.threads)
+            self.threads.append({"id": tid, "label": label or ", ".join(words[:4]), "words": words,
+                                 "status": "active", "chunks": 0, "started": time.strftime("%H:%M"), "kind": kind})
+            self.cur = tid
+            self.D = G.to(self.b.dev)
+            self.frames[tid] = G.detach().cpu()
+            self.prev_concepts, self.stale = None, 0
+
+    def _end_thread(self, status):
+        with self.lock:
+            for t in self.threads:
+                if t["id"] == self.cur:
+                    t["status"] = status
+                    self.frames[t["id"]] = self.D.detach().cpu()
+
+    def _gist_text(self, text):
+        from ss.model_io import build
+        ids, start = build(self.b.tok, NOTEBOOK_PROMPT, text)
+        return gist_states(self.b, ids, start)
+
+    # ------------------------------------------------------------------ talking
+    def _chat_ids(self, msg):
+        tok = self.b.tok
+        cur = next((t for t in self.threads if t["id"] == self.cur), None)
+        recent = "".join(t_ for th in self.thoughts[-3:] for t_, _ in th["tokens"]).strip()
+        unfinished = [t["label"] for t in self.threads if t["status"] == "unfinished"][-5:]
+        system = (PERSONA + "\n\nYour current frame of mind: " + (cur["label"] if cur else "none") +
+                  "\nYour most recent private thoughts (only you can see these unless you share them): "
+                  + (recent[-900:] or "none yet") +
+                  "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none"))
+        msgs = [{"role": "system", "content": system}]
+        for c in self.chat[-8:]:
+            msgs.append({"role": "user" if c["role"] == "user" else "assistant", "content": c["text"]})
+        msgs.append({"role": "user", "content": msg})
+        if getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template"):
+            try:
+                s = tok.apply_chat_template(msgs, add_generation_prompt=True, enable_thinking=False, tokenize=False)
+            except TypeError:
+                s = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
+        else:
+            s = "".join(f"{m['role'].capitalize()}: {m['content']}\n" for m in msgs) + "Assistant: "
+        return tok.encode(s, add_special_tokens=False)
+
+    def _reply(self, msg):
+        with self.lock:
+            self.chat.append({"role": "user", "text": msg, "t": time.strftime("%H:%M")})
+            self.chat.append({"role": "buddy", "text": "", "t": time.strftime("%H:%M")})
+            self.status = "replying"
+            self.live = []
+
+        def on_tok(t, g):
+            with self.lock:
+                self.chat[-1]["text"] += self.b.tok.decode([t])
+        toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
+                        stop=self.b.stops)
+        reply = self.b.tok.decode(toks).strip()
+        with self.lock:
+            self.chat[-1]["text"] = reply
+        note = f'\n\n(Antti said: "{msg[:300]}" I answered: "{reply[:300]}")\n'
+        self._enter(note, label=None, kind="talk")
+
+    def _told(self, text):
+        with self.lock:
+            self.chat.append({"role": "user", "text": text, "t": time.strftime("%H:%M"), "tell": True})
+        note = f'\n\n(Antti showed me: "{text[:600]}")\n'
+        self._enter(note, label=None, kind="told")
+
+    def _enter(self, note, label, kind):
+        """New input enters the notebook and starts a thread from it (the old thread is put aside unfinished)."""
+        self._end_thread("unfinished")
+        with self.lock:
+            self.notebook += note
+            self.wander_left = 0
+        self._diary(note)
+        ctx = self._context()
+        n = len(self.b.tok.encode(note, add_special_tokens=False))
+        G = gist_states(self.b, ctx, max(1, len(ctx) - n))
+        self._open_thread(label, G, kind)
+        self.save()
+
+    # ------------------------------------------------------------------ persistence
+    def _diary(self, text):
+        with open(os.path.join(self.dir, "diary.txt"), "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def save(self):
+        with self.lock:
+            st = {"notebook": self.notebook[-200000:], "chat": self.chat[-500:], "threads": self.threads,
+                  "thoughts": self.thoughts[-300:], "cur": self.cur, "new_threads": self.new_threads}
+            frames = {k: v for k, v in self.frames.items()}
+            D = None if self.D is None else self.D.detach().cpu()
+        tmp = os.path.join(self.dir, "mind.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        os.replace(tmp, os.path.join(self.dir, "mind.json"))
+        torch.save({"frames": frames, "D": D}, os.path.join(self.dir, "frames.pt"))
+
+    def load(self):
+        p = os.path.join(self.dir, "mind.json")
+        if not os.path.exists(p):
+            return
+        st = json.load(open(p, encoding="utf-8"))
+        self.notebook, self.chat, self.threads = st["notebook"], st["chat"], st["threads"]
+        self.thoughts, self.cur, self.new_threads = st.get("thoughts", []), st["cur"], st.get("new_threads", 0)
+        fp = os.path.join(self.dir, "frames.pt")
+        if os.path.exists(fp):
+            f = torch.load(fp, map_location="cpu")
+            self.frames = {int(k): v for k, v in f["frames"].items()}
+            self.D = None if f["D"] is None else f["D"].to(self.b.dev)
+        self.say(f"[mind] woke up with {len(self.threads)} threads, {len(self.thoughts)} recent thoughts, "
+                 f"{len(self.chat)} chat lines")
