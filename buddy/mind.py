@@ -99,6 +99,7 @@ class Config:
     pace = 1.0            # seconds between thoughts
     reply_tokens = 220
     no_repeat = 6         # no 6-token sequence from its own notebook / earlier replies may be written again
+    reply_no_repeat = 10  # replies: only longer copies are blocked (at 6, "a sense of" was banned and it wrote "a sense của")
     habit = 0.1           # how fast its habit (running mean of its thought gists) follows it
     wander_tokens = 200   # notebook context while wandering (short: less of the old thread to copy)
     user = ""             # name of the person who talks to it ("" = it does not know; notes say "Someone")
@@ -270,7 +271,8 @@ class Mind:
         return tok.encode(self.header + tail, add_special_tokens=False)
 
     def _entry_stamp(self):
-        return f"\n\n[{time.strftime('%H:%M')}] "
+        # the full date: with only the time it wrote a date line itself, and invented one (1976-03-25, 12-04-2105)
+        return f"\n\n[{time.strftime('%Y-%m-%d %H:%M')}] "
 
     def _push_vec(self, D):
         from ss.lens import unit
@@ -468,7 +470,7 @@ class Mind:
         tok = self.b.tok
         prior = " ".join(c["text"] for c in self.chat[:-1] if c["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
         toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
-                        stop=self.b.stops, no_repeat=self.cfg.no_repeat,
+                        stop=self.b.stops, no_repeat=self.cfg.reply_no_repeat,
                         block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
         reply = self.b.tok.decode(toks).strip()
         with self.lock:

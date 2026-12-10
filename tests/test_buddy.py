@@ -86,7 +86,7 @@ print(f"4. 16 thoughts, {len(m.threads)} threads ({', '.join(t['status'] for t i
 import re  # noqa: E402
 m.entry_open = False
 m.step()
-assert re.search(r"\n\n\[\d\d:\d\d\] ", m.notebook[-400:]), m.notebook[-200:]
+assert re.search(r"\n\n\[\d{4}-\d\d-\d\d \d\d:\d\d\] ", m.notebook[-400:]), m.notebook[-200:]
 assert m.thoughts[-1]["tokens"][0][0].startswith("[")
 assert "LilBuddy's notebook" in brain.tok.decode(m._context()[:40])
 print("4b. after an entry ends, the next thought opens a new dated entry: ok")

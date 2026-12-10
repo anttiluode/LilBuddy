@@ -126,6 +126,11 @@ fixing; it can stay with a thought as long as it likes, and coming back to the s
 someone talks to it. Staying with a theme is allowed. Copying itself word for word is still blocked, because that
 was a loop, not a thought.
 
+**Small things the copy block and the stamp caused.** Entries were stamped with the time only, so it wrote a date line
+itself and invented one (1976-03-25, 12-04-2105); now the stamp carries the full date. In replies the 6-token block
+banned ordinary phrases it had used before, and it found the way around in another language: "a sense of direction"
+became "a sense của direction" (Vietnamese "of"). Replies now block only 10-token copies.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 
