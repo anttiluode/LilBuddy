@@ -37,6 +37,7 @@ import json
 import os
 import queue
 import re
+import re
 import threading
 import time
 
@@ -47,9 +48,14 @@ from .gen import generate, gist_states
 PERSONA = ("You are LilBuddy, a small AI that lives on Antti's home computer (a frozen Qwen model with a private "
            "notebook and a frame of mind that persists between messages). You keep thinking on your own between "
            "messages. Be warm, plain and honest; do not pretend to feelings or abilities you do not have.")
+REAL = "\u27e6"      # ⟦ : only real events (what Antti said or showed) carry it; the model is never allowed to write it
 NOTEBOOK_HEADER = ("LilBuddy's notebook\n\nI am LilBuddy, a small AI that lives on Antti's home computer. This is my "
-                   "notebook. I write down whatever I am thinking, one dated entry after another. Nobody else reads it."
-                   "\n")
+                   "notebook. I write down whatever I am thinking, one dated entry after another. Nobody else reads it. "
+                   "Entries that begin with " + REAL + "heard\u27e7 or " + REAL + "shown\u27e7 really happened; "
+                   "everything else is my own thinking, and anything I write there about Antti is imagined.\n")
+# a thought in which Antti speaks: the model wrote it, so the conversation is imagined
+DIALOGUE = re.compile(r"\bAn{1,3}t{1,3}i{1,3}\w*\W{0,3}\s*(said|says|asked|asks|replied|replies|told me|wrote|:)"
+                      r"|\bI (answered|replied)\b", re.I)
 NOTEBOOK_PROMPT = ("This is your private notebook. Nobody else reads it. Write your own thoughts in the first person, "
                    "plainly, one after another, following whatever is on your mind.")
 
@@ -207,6 +213,21 @@ class Mind:
             self._bad_ids = out
         return self._bad_ids
 
+    def _ban_seqs(self):
+        """The real-event mark, in each way the tokenizer may spell it: the model can never write it, so it cannot
+        forge a memory of something Antti said."""
+        if not hasattr(self, "_seqs"):
+            tok, out = self.b.tok, set()
+            for pre in ("", " ", "\n", "] "):
+                base = tok.encode(pre, add_special_tokens=False) if pre else []
+                ids = tok.encode(pre + REAL, add_special_tokens=False)
+                if ids[:len(base)] == base and len(ids) > len(base):
+                    ids = ids[len(base):]
+                if ids:
+                    out.add(tuple(ids))
+            self._seqs = sorted(out)
+        return self._seqs
+
     def _context(self, tail_tokens=None):
         """The notebook as a plain document (no chat turn, so there is no reply to finish): a short header, then the
         tail of its dated entries, as token ids."""
@@ -242,7 +263,7 @@ class Mind:
                 self.entry_open = True
             self._diary(stamp)
         ctx = self._context(c.wander_tokens if wandering else None)
-        nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad())
+        nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad(), ban_seqs=self._ban_seqs())
         # foresee: a silent, unsteered look-ahead, thrown away
         pf, imagined = None, ""
         gain = 0.0
@@ -297,6 +318,7 @@ class Mind:
                                   "tokens": ([(stamp.strip() + " ", 0.0)] if stamp else []) +
                                             [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
                                   "ended_entry": bool(info.get("stopped")),
+                                  "dialogue": bool(DIALOGUE.search(text)),
                                   "presence_foreseen": None if pf is None else round(pf, 3),
                                   "presence": round(p, 3), "gain": round(gain, 3), "concepts": concepts,
                                   "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3),
@@ -375,18 +397,25 @@ class Mind:
         return gist_states(self.b, ids, min(start, len(ids) - 1))
 
     # ------------------------------------------------------------------ talking
-    def _chat_ids(self, msg):
-        tok = self.b.tok
+    def _reply_system(self):
+        """The reply's system prompt. Only the chat is real; a conversation it wrote in its notes is marked imagined."""
         cur = next((t for t in self.threads if t["id"] == self.cur), None)
-        recent = "".join(t_ for th in self.thoughts[-2:] for t_, _ in th["tokens"]).strip()
+        recent = " ".join(("(imagined conversation, it did not happen) " if th.get("dialogue") else "") +
+                          "".join(t_ for t_, _ in th["tokens"]).strip()[-220:] for th in self.thoughts[-2:])
         unfinished = [t["label"] for t in self.threads if t["status"] == "unfinished"][-5:]
         system = (PERSONA + "\n\nYour current frame of mind: " + (cur["label"] if cur else "none") +
                   "\nYour most recent private thoughts (only you can see these unless you share them): "
-                  + (recent[-400:] or "none yet") +
+                  + (recent or "none yet") +
                   "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none") +
+                  "\nOnly this chat is what Antti really said to you. Conversations in your notes that are not in "
+                  "this chat were imagined by you; never treat them as things he said." +
                   "\nAnswer Antti directly and freshly. Do not recite your notes or repeat your earlier replies; "
                   "mention your thoughts only if he asks or they help.")
-        msgs = [{"role": "system", "content": system}]
+        return system
+
+    def _chat_ids(self, msg):
+        tok = self.b.tok
+        msgs = [{"role": "system", "content": self._reply_system()}]
         for c in self.chat[-8:]:
             msgs.append({"role": "user" if c["role"] == "user" else "assistant", "content": c["text"]})
         msgs.append({"role": "user", "content": msg})
@@ -413,17 +442,17 @@ class Mind:
         prior = " ".join(c["text"] for c in self.chat[:-1] if c["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
         toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
                         stop=self.b.stops, no_repeat=self.cfg.no_repeat,
-                        block=tok.encode(prior, add_special_tokens=False), bad=self._bad())
+                        block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
         reply = self.b.tok.decode(toks).strip()
         with self.lock:
             self.chat[-1]["text"] = reply
-        note = self._entry_stamp() + f'Antti said: "{msg[:300]}" I answered: "{reply[:300]}"'
+        note = self._entry_stamp() + REAL + f'heard\u27e7 Antti said: "{msg[:300]}" I answered: "{reply[:300]}"'
         self._enter(note, label=None, kind="talk")
 
     def _told(self, text):
         with self.lock:
             self.chat.append({"role": "user", "text": text, "t": time.strftime("%H:%M"), "tell": True})
-        note = self._entry_stamp() + f'Antti showed me: "{text[:600]}"'
+        note = self._entry_stamp() + REAL + f'shown\u27e7 Antti showed me: "{text[:600]}"'
         self._enter(note, label=None, kind="told")
 
     def _enter(self, note, label, kind):

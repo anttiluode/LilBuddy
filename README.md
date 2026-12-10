@@ -103,6 +103,17 @@ is it. I'm LilBudge, and I'm here."), every thought shorter, every new thread op
   thought opens a new entry stamped with the time;
 - a new entry must run at least 8 tokens before it may end again.
 
+**It must not be able to forge a memory** (also learned live). Real conversations went into the notebook as
+`[14:20] Antti said: "..." I answered: "..."`, and that format is easy to copy. So it began writing whole imagined
+interviews in it ("Anttti said, 'what is your favorite...?' I answered: ..."), with timestamps running ahead of the
+clock. Imagining a conversation is fine. The problem is that, read back later, an imagined one looked exactly like a
+real one. Now:
+- real events are written `[14:20] ⟦heard⟧ Antti said: ...` and `⟦shown⟧ Antti showed me: ...`. The model is never
+  allowed to write `⟦` (its token sequence is banned during generation), so only the code can write a real memory;
+- the notebook's header says that only marked entries really happened;
+- a thought in which Antti speaks is flagged **imagined conversation** on the page;
+- the reply prompt says that only the chat is real, and labels a recent thought as imagined if it was one.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 

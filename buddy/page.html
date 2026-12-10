@@ -85,6 +85,7 @@ button:hover { filter: brightness(1.05); }
 .threads .exhausted .lab { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
 .legend { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; background: var(--accent-soft); }
+  .dlg { color: #c77d1a; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -189,7 +190,7 @@ const asText = {
         prev = th.thread;
       }
       out.push(`[${th.kind} | foreseen ${f2(th.presence_foreseen)} | push ${f2(th.gain)} | present ${f2(th.presence)}` +
-        (th.sameness == null ? "" : ` | same ${f2(th.sameness)}`) + (th.ended_entry ? " | ended the entry" : "") + "]");
+        (th.sameness == null ? "" : ` | same ${f2(th.sameness)}`) + (th.ended_entry ? " | ended the entry" : "") + (th.dialogue ? " | imagined conversation" : "") + "]");
       out.push(th.tokens.map(t => t[0]).join("").trim());
       if (showImag && th.imagined) out.push(`(imagined, discarded: ${th.imagined.trim()})`);
     }
@@ -257,6 +258,7 @@ function render(st) {
         `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span>` +
         (th.sameness == null ? "" : `<span title="how much this thought's gist resembles the previous one">same ${th.sameness.toFixed(2)}</span>`) +
         (th.ended_entry ? `<span title="it chose to end here; the next thought opens a new entry">· ended the entry</span>` : "") +
+        (th.dialogue ? `<span class="dlg" title="Antti speaks in this thought, but LilBuddy wrote it: an imagined conversation. Real ones are marked ⟦heard⟧ in its notebook, a mark it cannot write.">· imagined conversation</span>` : "") +
         `</div>` +
         `<div class="txt">${tokens(th.tokens)}</div>` +
         (showImag && th.imagined ? `<div class="imag"><b>imagined, discarded</b>${esc(th.imagined)}</div>` : "") + `</div>`;

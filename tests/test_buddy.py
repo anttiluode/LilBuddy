@@ -102,6 +102,19 @@ m.step()
 assert m.chat[-1].get("tell") and m.threads[-1]["kind"] == "told" and "dragonfly" in m.notebook
 print("5. ask -> reply + new thread; tell -> no reply + new thread: ok")
 
+# 5b. real events carry a mark it cannot write; conversations it writes itself are flagged as imagined
+from buddy.mind import REAL, DIALOGUE  # noqa: E402
+assert REAL + "heard" in m.notebook and REAL + "shown" in m.notebook
+t0 = generate(brain, ids, 1, temp=0.0)[0]
+assert generate(brain, ids, 1, temp=0.0, ban_seqs=[(ids[-1], t0)])[0] != t0          # full sequence: banned
+assert generate(brain, ids, 1, temp=0.0, ban_seqs=[(ids[-1] + 1, t0)])[0] == t0      # other prefix: allowed
+assert tuple(brain.tok.encode(REAL, add_special_tokens=False)) in set(m._ban_seqs())
+assert DIALOGUE.search('[14:20] Anttti said, "what is your favorite food?" I answered: pasta')
+assert not DIALOGUE.search("I keep thinking about how a dragonfly predicts the path of its prey.")
+m.thoughts[-1]["dialogue"] = True
+assert "imagined conversation" in m._reply_system() and m._chat_ids("hi")
+print("5b. only real events carry the mark; imagined conversations are flagged: ok")
+
 # 6. a message interrupts a thought mid-way
 m.submit("ask", "hello")
 toks = generate(brain, m._context(), 50, should_stop=lambda: not m.inbox.empty())
