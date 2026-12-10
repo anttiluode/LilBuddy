@@ -1,5 +1,7 @@
 # LilBuddy
 
+![pic](lil.png)
+
 A small AI on your own computer that keeps thinking between messages, and that you can watch think.
 
 It is a frozen Qwen3-1.7B (nothing is trained) with a private notebook it writes in when nobody is talking to it, a
