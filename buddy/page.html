@@ -86,6 +86,8 @@ button:hover { filter: brightness(1.05); }
 .legend { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; background: var(--accent-soft); }
   .dlg { color: #c77d1a; font-weight: 600; }
+.split { font-size: 13px; color: var(--muted); margin: 6px 0 10px; display: grid; gap: 2px; }
+.split b { color: var(--ink, inherit); font-weight: 600; display: inline-block; min-width: 46px; }
 </style>
 </head>
 <body>
@@ -107,6 +109,7 @@ button:hover { filter: brightness(1.05); }
       <h2>Current frame</h2>
       <div class="frame-label" id="frameLabel">…</div>
       <div class="chips" id="frameWords"></div>
+      <div class="split" id="frameSplit"></div>
       <div class="meter"><span>foreseen: frame in the next moments</span><span id="pfV">–</span></div>
       <div class="bar" id="pfBar"><i style="width:0"></i><span class="tick" id="rhoTick"></span></div>
       <div class="meter"><span>last thought: frame present</span><span id="pV">–</span></div>
@@ -200,10 +203,13 @@ const asText = {
     return st.chat.map(c => `${c.role === "user" ? (c.tell ? `${st.user || "You"} (showed)` : (st.user || "You")) : "LilBuddy"} · ${c.t || ""}\n${c.text}`).join("\n\n");
   },
   threads(st) {
-    return st.threads.map(t => `${t.id}. ${t.label} — ${t.status}${t.returns ? ", returned " + t.returns + "x" : ""}, ${t.chunks} thoughts, started ${t.started}`).join("\n");
+    const ws = (k, a) => a && a.length ? `\n     ${k}: ${a.slice(0, 5).join(", ")}` : "";
+    return st.threads.map(t => `${t.id}. ${t.label} — ${t.status}${t.returns ? ", returned " + t.returns + "x" : ""}, ${t.chunks} thoughts, started ${t.started}` +
+      ws("heard", t.heard_words) + ws("said", t.said_words) + ws("now", t.now_words)).join("\n");
   },
   all(st) {
     return `LilBuddy — ${new Date().toLocaleString()}\n\nCURRENT FRAME: ${st.frame.label}\nframe words: ${(st.frame.words || []).join(", ")}\n` +
+      `heard: ${(st.frame.heard || []).join(", ")}\nsaid: ${(st.frame.said || []).join(", ")}\nnow: ${(st.frame.now || []).join(", ")}\n` +
       `foreseen ${f2(st.presence_foreseen)} | present ${f2(st.presence)} | push ${f2(st.gain)}\nactive concepts: ${(st.concepts || []).join(", ")}\n\n` +
       `PRIVATE THOUGHTS\n${this.thoughts(st)}\n\nCONVERSATION\n${this.chat(st)}\n\nTHREADS\n${this.threads(st)}`;
   },
@@ -234,6 +240,11 @@ function render(st) {
   $("rhoTick").style.left = Math.min(100, st.rho * 100) + "%";
   $("frameLabel").textContent = st.frame.label || "…";
   $("frameWords").innerHTML = (st.frame.words || []).map(w => `<span class="chip">${esc(w)}</span>`).join("");
+  const row = (k, ws, tip) => ws && ws.length ? `<div title="${tip}"><b>${k}</b> ${esc(ws.slice(0, 5).join(", "))}</div>` : "";
+  $("frameSplit").innerHTML =
+    row("heard", st.frame.heard, "the words of what was said to it, read alone") +
+    row("said", st.frame.said, "the words of its own reply, read alone") +
+    row("now", st.frame.now, "the frame as it is now, after its thoughts since the thread began");
   $("pfV").textContent = st.presence_foreseen == null ? "–" : st.presence_foreseen.toFixed(2);
   bar($("pfBar").querySelector("i"), st.presence_foreseen);
   $("pV").textContent = st.presence == null ? "–" : st.presence.toFixed(2); bar($("pBar"), st.presence);

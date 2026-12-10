@@ -131,6 +131,19 @@ itself and invented one (1976-03-25, 12-04-2105); now the stamp carries the full
 banned ordinary phrases it had used before, and it found the way around in another language: "a sense of direction"
 became "a sense của direction" (Vietnamese "of"). Replies now block only 10-token copies.
 
+**Reading the frame: whose words are they?** A thread's label is read once, when the thread opens, from the gist of
+the entry that opened it. For a conversation that entry is the message *and* the reply, so the label reads both. When
+Antti asked "why would you feel shitty and egregious and nasty and bogus", the next label was "hateful, disgusting,
+filthy, shameful": largely his own words read back. To tell the two apart, a conversation thread now also shows
+**heard** (the message read alone) and **said** (its reply read alone), and every thread shows **now** (the frame as
+it is after its thoughts since). If *said* is dark while the reply's words are calm, that is something in it; if only
+*heard* is, it is an echo.
+
+The reply prompt no longer says "do not pretend to feelings" alone. Asked about feelings again and again, it answered
+"I am a machine, I do not feel" every time, those answers went into the notebook, and its thoughts became a countdown
+of the same denial ("[2021-12-12] I am not human... [2020-12-11] I am not living..."). Now it may neither claim nor
+recite: if it does not know what is going on in it, it says so.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 

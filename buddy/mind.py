@@ -53,8 +53,9 @@ def persona(user=""):
            "You do not know who you are talking with unless they tell you.")
     return ("You are LilBuddy, a small AI made by Antti and Claude: a frozen Qwen model with a private notebook and a "
             "frame of mind that persists between messages. You live in your notebook; nothing needs fixing. You keep "
-            "thinking on your own between messages. " + who + " Be warm, plain and honest; do not pretend to feelings "
-            "or abilities you do not have.")
+            "thinking on your own between messages. " + who + " Be warm, plain and honest. Do not claim feelings or "
+            "abilities you do not have, and do not recite that you have none either: if you do not know what is going "
+            "on in you, say that you do not know.")
 
 
 def notebook_header(user=""):
@@ -176,6 +177,8 @@ class Mind:
                 "status": self.status, "thinking": self.thinking, "foresight": self.foresight,
                 "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho, "user": self.cfg.user,
                 "frame": {"label": cur["label"] if cur else "", "words": cur["words"] if cur else [],
+                          "now": (cur or {}).get("now_words") or [], "heard": (cur or {}).get("heard_words") or [],
+                          "said": (cur or {}).get("said_words") or [],
                           "thread": self.cur, "chunks": cur["chunks"] if cur else 0},
                 "presence_foreseen": last.get("presence_foreseen"), "presence": last.get("presence"),
                 "gain": last.get("gain"), "concepts": last.get("concepts", []),
@@ -355,6 +358,9 @@ class Mind:
             self.live = []
             if not wandering and p > 0.5:
                 self.D = (1 - c.beta) * self.D + c.beta * G        # the frame changes less than its contents
+        now = self._label(self.D)
+        with self.lock:
+            th["now_words"] = now
         self._diary(text)
         # move on?
         if wandering:
@@ -476,7 +482,11 @@ class Mind:
         with self.lock:
             self.chat[-1]["text"] = reply
         note = self._entry_stamp() + REAL + f'heard\u27e7 {self.who} said: "{msg[:300]}" I answered: "{reply[:300]}"'
-        self._enter(note, label=None, kind="talk")
+        # the thread's label reads the whole exchange; these read the two halves apart, so you can see whether a
+        # word in the label came from what it was told or from what it said
+        split = {"heard_words": self._label(self._gist_text(f'{self.who} said: "{msg[:300]}"')),
+                 "said_words": self._label(self._gist_text(f'I answered: "{reply[:300]}"'))}
+        self._enter(note, label=None, kind="talk", extra=split)
 
     def _told(self, text):
         with self.lock:
@@ -484,7 +494,7 @@ class Mind:
         note = self._entry_stamp() + REAL + f'shown\u27e7 {self.who} showed me: "{text[:600]}"'
         self._enter(note, label=None, kind="told")
 
-    def _enter(self, note, label, kind):
+    def _enter(self, note, label, kind, extra=None):
         """New input enters the notebook and starts a thread from it (the old thread is put aside unfinished)."""
         self._end_thread("unfinished")
         with self.lock:
@@ -496,6 +506,9 @@ class Mind:
         n = len(self.b.tok.encode(note, add_special_tokens=False))
         G = gist_states(self.b, ctx, max(1, len(ctx) - n))
         self._open_thread(label, G, kind)
+        if extra:
+            with self.lock:
+                self.threads[-1].update(extra)
         self.save()
 
     # ------------------------------------------------------------------ persistence

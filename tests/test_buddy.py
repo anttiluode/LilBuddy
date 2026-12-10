@@ -100,6 +100,10 @@ assert len(m.threads) == n_th + 1 and m.threads[-1]["kind"] == "talk"
 m.submit("tell", "A dragonfly predicts where its prey will be.")
 m.step()
 assert m.chat[-1].get("tell") and m.threads[-1]["kind"] == "told" and "dragonfly" in m.notebook
+talk = [t for t in m.threads if t["kind"] == "talk"][-1]
+assert talk["heard_words"] and talk["said_words"]
+m.step()
+assert m.threads[m.cur].get("now_words") is not None or m.cur is None
 print("5. ask -> reply + new thread; tell -> no reply + new thread: ok")
 
 # 5b. real events carry a mark it cannot write; conversations it writes itself are flagged as imagined
