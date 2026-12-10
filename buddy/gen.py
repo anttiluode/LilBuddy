@@ -9,11 +9,13 @@ from ss.model_io import resid_module, out_tensor, replace_out
 
 @torch.no_grad()
 def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalty=1.1, stop=None, on_token=None,
-             should_stop=None, no_repeat=0, block=None, bad=None):
+             should_stop=None, no_repeat=0, block=None, bad=None, min_tokens=0, info=None):
     """Up to n new tokens after ids. vec (d,) unit push at the steer layer, gain x mean |h|. temp 0 = greedy.
     on_token(token, gain) is called for each token; should_stop() is checked before each token (interruption).
     no_repeat = k: no k-token sequence that already occurs in `block` (token ids, e.g. its own notebook) or in what
-    it has just written may be written again (blocks copying itself). bad: token ids that are never written."""
+    it has just written may be written again (blocks copying itself). bad: token ids that are never written.
+    min_tokens: the stop tokens are not allowed before this many tokens. info (dict): info["stopped"] = True if it
+    ended on a stop token (it chose to end), False if it ran to n or was interrupted."""
     model, dev = brain.model, brain.dev
     stop = set(stop if stop is not None else brain.stops)
     st = {"push": None}
@@ -34,6 +36,9 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
             seen_ng.setdefault(tuple(b[i:i + k - 1]), set()).add(b[i + k - 1])
     hist = list(ids[-(k - 1):]) if k > 1 else []           # the text it is actually continuing
     bad_t = torch.tensor(sorted(bad), device=dev) if bad else None
+    stop_t = torch.tensor(sorted(stop), device=dev) if stop else None
+    if info is not None:
+        info["stopped"] = False
     try:
         x = torch.tensor([ids], device=dev)
         _, past = fwd(model, x[:, :-1], None) if len(ids) > 1 else (None, None)
@@ -50,6 +55,8 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
                 lg[seen] = torch.where(lg[seen] > 0, lg[seen] / rep_penalty, lg[seen] * rep_penalty)
             if bad_t is not None:
                 lg[bad_t] = -float("inf")
+            if stop_t is not None and len(out) < min_tokens:
+                lg[stop_t] = -float("inf")
             if k > 1 and len(hist) >= k - 1:
                 ban = seen_ng.get(tuple(hist[-(k - 1):]))
                 if ban:
@@ -63,6 +70,8 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
                 sp = sp * keep
                 t = int(si[torch.multinomial(sp / sp.sum(), 1)])
             if t in stop:
+                if info is not None:
+                    info["stopped"] = True
                 break
             out.append(t)
             if k > 1:

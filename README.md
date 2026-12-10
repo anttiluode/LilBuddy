@@ -95,6 +95,14 @@ It was not tiredness; it was the opposite, a self-confirming groove. Fixes:
 - each thought shows **same**: how much its gist resembles the previous thought's. A long run near 1 means it is
   circling.
 
+**It must not live inside one endless reply** (learned the same day). The notebook was one assistant turn that never
+closed. Qwen is trained to end its turn, so after the copying was blocked it kept saying goodbye ("Okay... I think this
+is it. I'm LilBudge, and I'm here."), every thought shorter, every new thread opening with another farewell. Now:
+- the notebook is a plain document (a short header, then dated entries), not a chat turn;
+- when it chooses to end (the end-of-turn token), the entry closes ("ended the entry" on the page), and its next
+  thought opens a new entry stamped with the time;
+- a new entry must run at least 8 tokens before it may end again.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 

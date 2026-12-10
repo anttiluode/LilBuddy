@@ -55,6 +55,15 @@ assert not (grams(list(ids[-3:]) + again) & grams(ids + cont)), "copied a 4-gram
 assert again != cont
 print("2b. with its notebook blocked, it does not write any 4-token run of it again: ok")
 
+# 2c. min_tokens: it cannot end before it has written that much; info says whether it chose to end
+first = cont[0]
+info = {}
+assert generate(brain, ids, 5, temp=0.0, rep_penalty=None, stop={first}, info=info) == [] and info["stopped"]
+info = {}
+g3 = generate(brain, ids, 5, temp=0.0, rep_penalty=None, stop={first}, min_tokens=3, info=info)
+assert len(g3) >= 3 and first not in g3[:3]
+print("2c. it cannot end before min_tokens, and reports when it chose to end: ok")
+
 # 3. the gist of a text is the mean read-layer state minus the baseline; presence of a frame in itself = 1
 G = gist_states(brain, ids, 10)
 cfg = Config()
@@ -72,6 +81,15 @@ assert len(m.thoughts) == 16
 assert len(m.threads) >= 3, [t["status"] for t in m.threads]
 assert any(t["status"] in ("unfinished", "exhausted") for t in m.threads)
 print(f"4. 16 thoughts, {len(m.threads)} threads ({', '.join(t['status'] for t in m.threads)}): ok")
+
+# 4b. a closed entry: the next thought opens a new dated entry, and the notebook is a document, not a chat turn
+import re  # noqa: E402
+m.entry_open = False
+m.step()
+assert re.search(r"\n\n\[\d\d:\d\d\] ", m.notebook[-400:]), m.notebook[-200:]
+assert m.thoughts[-1]["tokens"][0][0].startswith("[")
+assert "LilBuddy's notebook" in brain.tok.decode(m._context()[:40])
+print("4b. after an entry ends, the next thought opens a new dated entry: ok")
 
 # 5. talking: ask gets a reply and starts a new thread; tell starts one without a reply
 n_th = len(m.threads)

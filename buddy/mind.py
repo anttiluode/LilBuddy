@@ -26,6 +26,10 @@ When Antti speaks:
           exchange is then written into the notebook and becomes a new thread.
     tell  the text is written into the notebook as something it was shown (no reply) and becomes a new thread.
 
+The notebook is a plain document of dated entries, not one endless chat reply. Qwen is trained to end its turn, and
+inside a reply that never closes it kept saying goodbye ("Okay... I think this is it"). Now, when it chooses to end
+(the end-of-turn token), the entry closes and its next thought opens a new dated entry.
+
 Everything persists in state/ (notebook, chat, threads and their frames, a plain-text diary), so it remembers its
 life across restarts.
 """
@@ -43,6 +47,9 @@ from .gen import generate, gist_states
 PERSONA = ("You are LilBuddy, a small AI that lives on Antti's home computer (a frozen Qwen model with a private "
            "notebook and a frame of mind that persists between messages). You keep thinking on your own between "
            "messages. Be warm, plain and honest; do not pretend to feelings or abilities you do not have.")
+NOTEBOOK_HEADER = ("LilBuddy's notebook\n\nI am LilBuddy, a small AI that lives on Antti's home computer. This is my "
+                   "notebook. I write down whatever I am thinking, one dated entry after another. Nobody else reads it."
+                   "\n")
 NOTEBOOK_PROMPT = ("This is your private notebook. Nobody else reads it. Write your own thoughts in the first person, "
                    "plainly, one after another, following whatever is on your mind.")
 
@@ -186,10 +193,11 @@ class Mind:
 
     # ------------------------------------------------------------------ thinking
     def _bad(self):
-        """Tokens it never writes: the thinking tags (Qwen restarts its answer with </think> when it feels done)."""
+        """Tokens it never writes: the thinking tags (Qwen restarts its answer with </think> when it feels done) and
+        the start of a chat turn (the notebook is a document, not a chat)."""
         if not hasattr(self, "_bad_ids"):
             out = set()
-            for s_ in ("<think>", "</think>"):
+            for s_ in ("<think>", "</think>", "<|im_start|>"):
                 try:
                     i = self.b.tok.convert_tokens_to_ids(s_)
                     if isinstance(i, int) and i >= 0 and i != getattr(self.b.tok, "unk_token_id", None):
@@ -200,8 +208,8 @@ class Mind:
         return self._bad_ids
 
     def _context(self, tail_tokens=None):
-        """Notebook prompt + the tail of the notebook, as token ids (assistant turn = the notebook)."""
-        from ss.model_io import build
+        """The notebook as a plain document (no chat turn, so there is no reply to finish): a short header, then the
+        tail of its dated entries, as token ids."""
         tok = self.b.tok
         tail = self.notebook
         ids = tok.encode(tail, add_special_tokens=False) if tail else []
@@ -211,10 +219,10 @@ class Mind:
             m = re.search(r"[.!?\n]\s", tail)                 # start at a sentence boundary
             if m and m.end() < len(tail) // 2:
                 tail = tail[m.end():]
-        recent = "\n".join(f"{'Antti' if c['role'] == 'user' else 'You'}: {c['text'][:200]}" for c in self.chat[-4:])
-        user = NOTEBOOK_PROMPT + (f"\n\nRecent conversation with Antti:\n{recent}" if recent else "")
-        ids, _ = build(tok, user, tail)
-        return ids
+        return tok.encode(NOTEBOOK_HEADER + tail, add_special_tokens=False)
+
+    def _entry_stamp(self):
+        return f"\n\n[{time.strftime('%H:%M')}] "
 
     def _push_vec(self, D):
         from ss.lens import unit
@@ -226,6 +234,13 @@ class Mind:
     def _think(self):
         c = self.cfg
         wandering = self.wander_left > 0
+        stamp = ""
+        if not getattr(self, "entry_open", False):          # the last entry ended: begin a new, dated one
+            stamp = self._entry_stamp()
+            with self.lock:
+                self.notebook += stamp
+                self.entry_open = True
+            self._diary(stamp)
         ctx = self._context(c.wander_tokens if wandering else None)
         nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad())
         # foresee: a silent, unsteered look-ahead, thrown away
@@ -251,8 +266,12 @@ class Mind:
         def on_tok(t, g):
             with self.lock:
                 self.live.append((self.b.tok.decode([t]), g))
+        info = {}
         toks = generate(self.b, ctx, c.chunk, vec=vec, gain=gain, temp=c.wander_temp if wandering else c.temp,
-                        top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty(), **nr)
+                        top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty(),
+                        min_tokens=8 if stamp else 0, info=info, **nr)
+        if info.get("stopped"):
+            self.entry_open = False                          # it chose to end the entry: next thought opens a new one
         if not toks:
             with self.lock:
                 self.live = []
@@ -275,7 +294,9 @@ class Mind:
                 th["chunks"] += 1
             self.thoughts.append({"id": len(self.thoughts), "thread": None if wandering else self.cur,
                                   "kind": self.live_kind,
-                                  "tokens": [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
+                                  "tokens": ([(stamp.strip() + " ", 0.0)] if stamp else []) +
+                                            [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
+                                  "ended_entry": bool(info.get("stopped")),
                                   "presence_foreseen": None if pf is None else round(pf, 3),
                                   "presence": round(p, 3), "gain": round(gain, 3), "concepts": concepts,
                                   "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3),
@@ -306,9 +327,10 @@ class Mind:
         old = [t for t in self.threads if t["status"] == "unfinished"]
         if old and self.new_threads % self.cfg.return_every == 0:
             t = min(old, key=lambda x: (x.get("returns", 0), x["id"]))     # the least revisited, oldest first
-            cue = f"\n\nComing back to something I was thinking about earlier ({t['label']}): "
+            cue = self._entry_stamp() + f"Coming back to something I was thinking about earlier ({t['label']}): "
             with self.lock:
                 self.notebook += cue
+                self.entry_open = True
                 t["status"] = "active"
                 t["returns"] = t.get("returns", 0) + 1
                 self.cur = t["id"]
@@ -347,8 +369,10 @@ class Mind:
 
     def _gist_text(self, text):
         from ss.model_io import build
-        ids, start = build(self.b.tok, NOTEBOOK_PROMPT, text)
-        return gist_states(self.b, ids, start)
+        tok = self.b.tok
+        start = len(tok.encode(NOTEBOOK_HEADER, add_special_tokens=False))
+        ids = tok.encode(NOTEBOOK_HEADER + text, add_special_tokens=False)
+        return gist_states(self.b, ids, min(start, len(ids) - 1))
 
     # ------------------------------------------------------------------ talking
     def _chat_ids(self, msg):
@@ -393,13 +417,13 @@ class Mind:
         reply = self.b.tok.decode(toks).strip()
         with self.lock:
             self.chat[-1]["text"] = reply
-        note = f'\n\n(Antti said: "{msg[:300]}" I answered: "{reply[:300]}")\n'
+        note = self._entry_stamp() + f'Antti said: "{msg[:300]}" I answered: "{reply[:300]}"'
         self._enter(note, label=None, kind="talk")
 
     def _told(self, text):
         with self.lock:
             self.chat.append({"role": "user", "text": text, "t": time.strftime("%H:%M"), "tell": True})
-        note = f'\n\n(Antti showed me: "{text[:600]}")\n'
+        note = self._entry_stamp() + f'Antti showed me: "{text[:600]}"'
         self._enter(note, label=None, kind="told")
 
     def _enter(self, note, label, kind):
@@ -408,6 +432,7 @@ class Mind:
         with self.lock:
             self.notebook += note
             self.wander_left = 0
+            self.entry_open = False                          # its next thought is a new entry about this
         self._diary(note)
         ctx = self._context()
         n = len(self.b.tok.encode(note, add_special_tokens=False))
