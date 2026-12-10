@@ -158,6 +158,13 @@ seqs = mm._ban_seqs()
 assert all(len(q) == 1 or q[-1] == mm.b.tok.encode(REAL)[0] for q in seqs), seqs   # cut at the head, not the whole mark
 assert (mm.b.tok.encode(REAL)[0],) in seqs
 print("5b. only real events carry the mark; imagined conversations are flagged: ok")
+assert DIALOGUE.search("❶ Antti's message: hello") and DIALOGUE.search("Ⅰ heard Antti and Claude talking")
+br = brain.tok.encode("[", add_special_tokens=False)
+if br and brain.tok.decode(br[-1:]).endswith("["):                       # after "[": a banned token is not written
+    pb = ids + br[-1:]
+    t2 = generate(brain, pb, 1, temp=0.0)[0]
+    assert generate(brain, pb, 1, temp=0.0, after_bad=[("[", {t2})])[0] != t2
+assert all("(" not in ln for ln in m.notebook.split("Coming back to something I was thinking about earlier")[1:2])
 print("5c. the mark is banned from its first committed piece; no bracket right after a newline: ok")
 
 # 6. a message interrupts a thought mid-way

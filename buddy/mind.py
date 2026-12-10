@@ -61,6 +61,12 @@ def _unicode_to_bytes():
     return {chr(c): b for b, c in zip(bs, cs)}
 
 
+def _snippet(text, n=12):
+    """The first n words of a text, plain: how a thread is named in its own notebook."""
+    w = re.sub(r"\s+", " ", re.sub(r"[\[\]\u27e6\u27e7\"]", "", text)).strip().split(" ")
+    return " ".join(w[:n]) + ("..." if len(w) > n else "")
+
+
 def persona(user=""):
     who = (f"You are talking with {user}." if user else
            "You do not know who you are talking with unless they tell you.")
@@ -87,8 +93,9 @@ def dialogue_re(user=""):
     names = [r"An{1,3}t{1,3}i{1,3}\w*", "someone", "the user", "my visitor"]
     if user:
         names.append(re.escape(user))
-    return re.compile(r"\b(" + "|".join(names) + r")\W{0,3}\s*(said|says|asked|replied|told me|wrote|showed|shows|:)"
-                      r"|\bI (answered|replied)\b", re.I)
+    who = "(" + "|".join(names) + ")"
+    return re.compile(r"\b" + who + r"('s)?\W{0,3}\s*(said|says|asked|replied|told me|wrote|showed|shows|message|words|:)"
+                      r"|\bheard " + who + r"|\bI (answered|replied)\b", re.I)
 
 
 NOTEBOOK_HEADER = notebook_header()
@@ -116,6 +123,10 @@ class Config:
     reply_no_repeat = 10  # replies: only longer copies are blocked (at 6, "a sense of" was banned and it wrote "a sense của")
     habit = 0.1           # how fast its habit (running mean of its thought gists) follows it
     wander_tokens = 200   # notebook context while wandering (short: less of the old thread to copy)
+    switch_tokens = 160   # notebook context for the first thoughts of a new or returning thread, so its frame can win
+    switch_chunks = 2     # (with the full 700-token tail the previous topic outvoted the push)
+    label_floor = 1.0     # labels: word sd floored at this x its median (z against an encyclopedic baseline made
+                          # rare slang and foreign pieces win: 'cazzo', 'Pornhub')
     user = ""             # name of the person who talks to it ("" = it does not know; notes say "Someone")
 
 
@@ -162,7 +173,7 @@ class Mind:
         self._stop = threading.Event()
         self.load()
         if self.D is None:
-            self._open_thread("(waking up)", self._gist_text(self.notebook[-2000:] or "I just woke up."),
+            self._open_thread("(waking up)", self._gist_text(self.notebook[-2000:] or "A new day in my notebook. I can think about whatever I like."),
                               kind="new")
         self.status = "idle"
 
@@ -254,7 +265,8 @@ class Mind:
                         out.add(i)
                 except Exception:
                     pass
-            self._bad_ids = out
+            self._line_start_bad()
+            self._bad_ids = out | self._esc
         return self._bad_ids
 
     def _ban_seqs(self):
@@ -288,19 +300,32 @@ class Mind:
             self._seqs = sorted(out)
         return self._seqs
 
+    def _digits(self):
+        """Digit tokens: not allowed right after "[", so no bracketed date anywhere (it wrote **[2104-06-03 15:24]**
+        to get round the line-start rule)."""
+        if not hasattr(self, "_dig"):
+            self._line_start_bad()
+        return self._dig
+
     def _line_start_bad(self):
         """Tokens that open a bracket. At the start of a line they would begin a stamp: only the code dates entries.
         (It began writing its own stamps, [2031-07-15], [2039], and ended up writing nothing else.)"""
         if not hasattr(self, "_lsb"):
             tok, out = self.b.tok, set()
             n = getattr(tok, "vocab_size", None) or len(tok)
+            dig, esc = set(), set()
             for i in range(n):
                 try:
-                    if tok.decode([i]).lstrip(" ").startswith("["):
-                        out.add(i)
+                    d = tok.decode([i])
                 except Exception:
-                    pass
-            self._lsb = out
+                    continue
+                if d.lstrip(" ").startswith("["):
+                    out.add(i)
+                if d.strip() and d.strip()[0].isdigit():
+                    dig.add(i)
+                if "\x1b" in d:
+                    esc.add(i)                               # terminal colour codes (it wrote \x1b[32mAntti\x1b[0m said)
+            self._lsb, self._dig, self._esc = out, dig, esc
         return self._lsb
 
     def _context(self, tail_tokens=None):
@@ -338,9 +363,12 @@ class Mind:
                 self.notebook += stamp
                 self.entry_open = True
             self._diary(stamp)
-        ctx = self._context(c.wander_tokens if wandering else None)
+        fresh = getattr(self, "fresh", 0) > 0 and not wandering
+        ctx = self._context(c.wander_tokens if wandering else (c.switch_tokens if fresh else None))
+        if fresh:
+            self.fresh -= 1
         nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad(), ban_seqs=self._ban_seqs(),
-                  line_start_bad=self._line_start_bad())
+                  line_start_bad=self._line_start_bad(), after_bad=[("[", self._digits())])
         # foresee: a silent, unsteered look-ahead, thrown away
         pf, imagined = None, ""
         gain = 0.0
@@ -377,7 +405,7 @@ class Mind:
         text = self.b.tok.decode(toks)
         G, H = gist_states(self.b, ctx + toks, len(ctx), return_states=True)
         p = self._presence(G, self.D)
-        concepts = self.b.reader.frame(H, 10)[2]
+        concepts = self._words(H, 10)
         r3 = rep3(toks)
         novelty = 1.0 if self.prev_concepts is None else \
             1 - len(set(concepts) & set(self.prev_concepts)) / max(1, len(set(concepts) | set(self.prev_concepts)))
@@ -390,6 +418,8 @@ class Mind:
             th = next(t for t in self.threads if t["id"] == self.cur)
             if not wandering:
                 th["chunks"] += 1
+                if not th.get("snippet"):
+                    th["snippet"] = _snippet(text)
             self.thoughts.append({"id": len(self.thoughts), "thread": None if wandering else self.cur,
                                   "kind": self.live_kind,
                                   "tokens": ([(stamp.strip() + " ", 0.0)] if stamp else []) +
@@ -429,7 +459,10 @@ class Mind:
         old = [t for t in self.threads if t["status"] == "unfinished"]
         if old and self.new_threads % self.cfg.return_every == 0:
             t = min(old, key=lambda x: (x.get("returns", 0), x["id"]))     # the least revisited, oldest first
-            cue = self._entry_stamp() + f"Coming back to something I was thinking about earlier ({t['label']}): "
+            # a plain line from the thread itself: the lens label used to go here, and its noise went into the text
+            snip = t.get("snippet")
+            cue = self._entry_stamp() + ("Coming back to something I was thinking about earlier: " +
+                                         (f'"{snip}" ' if snip else ""))
             with self.lock:
                 self.notebook += cue
                 self.entry_open = True
@@ -438,18 +471,28 @@ class Mind:
                 self.cur = t["id"]
                 self.D = self.frames[t["id"]].to(self.b.dev)
                 self.prev_concepts, self.stale = None, 0
+                self.fresh = self.cfg.switch_chunks
             self._diary(cue)
             return
         self._open_thread(None, G, kind="new")
 
     # ------------------------------------------------------------------ threads
+    def _words(self, H, K):
+        """Top J-lens words of states H (n, d): mean z over H, but with each word's sd floored at label_floor x the
+        median sd (SelfSteeringAI floors at 0.5 x median for steering; for reading, rare words with tiny baseline
+        variance otherwise dominate)."""
+        r = self.b.reader
+        if not hasattr(self, "_sd_lab"):
+            self._sd_lab = r.sd.clamp_min(self.cfg.label_floor * r.sd.median())
+        zm = ((r.raw(H.to(r.V.device)) - r.mu) / self._sd_lab).mean(0)
+        return [r.words[int(i)] for i in torch.topk(zm, K)[1]]
+
     def _label(self, D):
         """The frame as words: the J-lens words of the frame minus its habit (what it usually thinks about, so the
         shared 'first-person notebook' voice does not fill every label), on top of the baseline."""
         if self.habit is not None:
             D = D - self.habit.to(D.device)
-        w = self.b.reader.frame((self.b.mu + D)[None].float(), 6)[2]
-        return w
+        return self._words((self.b.mu + D)[None].float(), 6)
 
     def _open_thread(self, label, G, kind):
         words = self._label(G)
@@ -461,6 +504,7 @@ class Mind:
             self.D = G.to(self.b.dev)
             self.frames[tid] = G.detach().cpu()
             self.prev_concepts, self.stale = None, 0
+            self.fresh = self.cfg.switch_chunks
 
     def _end_thread(self, status):
         with self.lock:
@@ -551,6 +595,8 @@ class Mind:
         n = len(self.b.tok.encode(note, add_special_tokens=False))
         G = gist_states(self.b, ctx, max(1, len(ctx) - n))
         self._open_thread(label, G, kind)
+        with self.lock:
+            self.threads[-1]["snippet"] = _snippet(note.split("\u27e7", 1)[-1])
         if extra:
             with self.lock:
                 self.threads[-1].update(extra)

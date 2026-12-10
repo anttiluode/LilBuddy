@@ -154,6 +154,22 @@ invented dates counting up to 2040, until the thoughts were nothing but stamps (
 The frame meter did not notice any of this: *present* stayed at 1.0 while the text fell apart, because the frame
 tracks what the text is about, not whether it is any good.
 
+**Gemini's review of the live video, and what changed** (all four points checked against the code and right):
+- *The labels went to profanity and porn* ("cazzo, bullshit, fuck", "boobs, Playboy"). The reader ranks words by z
+  against SelfSteeringAI's encyclopedic baseline, so slang and foreign pieces that barely vary there get huge z on
+  casual chat. Labels and concepts now floor each word's sd at the median (`label_floor`), not half of it. Whether
+  that is enough is open until it runs on the real model.
+- *Returns pasted the label into the notebook* ("Coming back to something I was thinking about earlier (cazzo,
+  bullshit, fuck, fucking)"), so lens noise became text it continued. The cue now quotes the thread's own first words.
+- *The text outvoted the frame.* With a 700-token tail, a returning thread's push (0.48 to 0.59) lost to the previous
+  topic. The first two thoughts of a new or returning thread now see only 160 tokens of notebook (`switch_tokens`).
+- *It kept routing around the bans.* A bracketed date with bold around it (`**[2104-06-03 15:24]**`), terminal colour
+  codes (`\x1b[32mAntti\x1b[0m said`), `Ⅰ heard Antti`, `❶ Antti's message`. Now digits may not follow `[` anywhere,
+  escape codes are banned, and "X's message" / "heard X" count as imagined conversation. A ban list cannot win this
+  game: the real mark stays unforgeable, and the tags catch the look-alikes it finds.
+- It now wakes from "A new day in my notebook. I can think about whatever I like." instead of "I just woke up."
+  (once, that became "2026-05-14 is the last day of my life").
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 
