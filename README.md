@@ -144,6 +144,16 @@ The reply prompt no longer says "do not pretend to feelings" alone. Asked about 
 of the same denial ("[2021-12-12] I am not human... [2020-12-11] I am not living..."). Now it may neither claim nor
 recite: if it does not know what is going on in it, it says so.
 
+**It found the gap in the mark** (the same afternoon). Banning the whole spelling of `⟦` was not enough: a byte-level
+tokenizer writes it in pieces, so it wrote the first piece and then something else, and `��shown⟧` reads as a mark.
+After three long *tell* entries in a row its notebook was mostly real entries, so it kept opening new ones itself, with
+invented dates counting up to 2040, until the thoughts were nothing but stamps (`[2039] ��shown→`). Now:
+- the mark is banned from its first piece that commits to it;
+- it may not open a bracket at the start of a line, so only the code writes dated stamps;
+- "X showed / says" also counts as an imagined conversation.
+The frame meter did not notice any of this: *present* stayed at 1.0 while the text fell apart, because the frame
+tracks what the text is about, not whether it is any good.
+
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
 

@@ -118,7 +118,47 @@ assert not DIALOGUE.search("I keep thinking about how a dragonfly predicts the p
 assert "Someone said" in m.notebook and "home computer" not in m.header and "nothing here needs fixing" in m.header
 m.thoughts[-1]["dialogue"] = True
 assert "imagined conversation" in m._reply_system() and m._chat_ids("hi")
+nl = brain.tok.encode("\n", add_special_tokens=False)
+if nl and brain.tok.decode(nl[-1:]).endswith("\n"):                    # after a newline: a banned opener is not written
+    p_ = ids + nl[-1:]
+    t1 = generate(brain, p_, 1, temp=0.0)[0]
+    assert generate(brain, p_, 1, temp=0.0, line_start_bad={t1})[0] != t1
+    assert generate(brain, ids[:-1] + [ids[-1]], 1, temp=0.0, line_start_bad={t0})[0] == t0 or \
+        brain.tok.decode([ids[-1]]).endswith("\n")
+
+
+class ByteTok:                                                          # a byte-level tokenizer that splits the mark
+    def __init__(self):
+        from buddy.mind import _unicode_to_bytes
+        self.b2u = {v: k for k, v in _unicode_to_bytes().items()}
+        self.vocab = {}
+
+    def _t(self, piece):
+        return self.vocab.setdefault(piece, len(self.vocab))
+
+    def encode(self, s, add_special_tokens=False):
+        out = []
+        for ch in s:
+            bs = "".join(self.b2u[b] for b in ch.encode())
+            out += [self._t(bs[:2]), self._t(bs[2:])] if len(bs) == 3 else [self._t(bs)]
+        return out
+
+    def convert_ids_to_tokens(self, ids):
+        inv = {v: k for k, v in self.vocab.items()}
+        return [inv[i] for i in ids]
+
+
+class _B:
+    tok = ByteTok()
+
+
+mm = Mind.__new__(Mind)
+mm.b = _B()
+seqs = mm._ban_seqs()
+assert all(len(q) == 1 or q[-1] == mm.b.tok.encode(REAL)[0] for q in seqs), seqs   # cut at the head, not the whole mark
+assert (mm.b.tok.encode(REAL)[0],) in seqs
 print("5b. only real events carry the mark; imagined conversations are flagged: ok")
+print("5c. the mark is banned from its first committed piece; no bracket right after a newline: ok")
 
 # 6. a message interrupts a thought mid-way
 m.submit("ask", "hello")

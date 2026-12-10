@@ -9,13 +9,15 @@ from ss.model_io import resid_module, out_tensor, replace_out
 
 @torch.no_grad()
 def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalty=1.1, stop=None, on_token=None,
-             should_stop=None, no_repeat=0, block=None, bad=None, min_tokens=0, info=None, ban_seqs=None):
+             should_stop=None, no_repeat=0, block=None, bad=None, min_tokens=0, info=None, ban_seqs=None,
+             line_start_bad=None):
     """Up to n new tokens after ids. vec (d,) unit push at the steer layer, gain x mean |h|. temp 0 = greedy.
     on_token(token, gain) is called for each token; should_stop() is checked before each token (interruption).
     no_repeat = k: no k-token sequence that already occurs in `block` (token ids, e.g. its own notebook) or in what
     it has just written may be written again (blocks copying itself). bad: token ids that are never written.
     ban_seqs: token sequences it may never complete (the last token is banned whenever the text so far, prompt
     included, ends with the rest of it); used for the mark only real events carry.
+    line_start_bad: token ids not allowed right after a newline (so it cannot open its own dated stamp).
     min_tokens: the stop tokens are not allowed before this many tokens. info (dict): info["stopped"] = True if it
     ended on a stop token (it chose to end), False if it ran to n or was interrupted."""
     model, dev = brain.model, brain.dev
@@ -48,6 +50,8 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
     L = max((len(q) for q in seqs), default=1)
     tail = list(ids[-(L - 1):]) if L > 1 else []
     bad_t = torch.tensor(sorted(bad), device=dev) if bad else None
+    lsb_t = torch.tensor(sorted(line_start_bad), device=dev) if line_start_bad else None
+    prev = ids[-1] if ids else None
     stop_t = torch.tensor(sorted(stop), device=dev) if stop else None
     if info is not None:
         info["stopped"] = False
@@ -67,6 +71,8 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
                 lg[seen] = torch.where(lg[seen] > 0, lg[seen] / rep_penalty, lg[seen] * rep_penalty)
             if bad_t is not None:
                 lg[bad_t] = -float("inf")
+            if lsb_t is not None and prev is not None and brain.tok.decode([prev]).endswith("\n"):
+                lg[lsb_t] = -float("inf")
             for q in seqs:
                 if len(tail) >= len(q) - 1 and tuple(tail[len(tail) - len(q) + 1:]) == q[:-1]:
                     lg[q[-1]] = -float("inf")
@@ -89,6 +95,7 @@ def generate(brain, ids, n, vec=None, gain=0.0, temp=0.8, top_p=0.92, rep_penalt
                     info["stopped"] = True
                 break
             out.append(t)
+            prev = t
             if seqs:
                 tail = (tail + [t])[-(L - 1):]
             if k > 1:

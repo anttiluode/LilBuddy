@@ -48,6 +48,19 @@ from .gen import generate, gist_states
 REAL = "\u27e6"      # ⟦ : only real events (what was said to it or shown to it) carry it; the model may never write it
 
 
+def _unicode_to_bytes():
+    """The byte-level BPE alphabet (GPT-2 / Qwen): token character -> byte."""
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("\xa1"), ord("\xac") + 1)) + \
+        list(range(ord("\xae"), ord("\xff") + 1))
+    cs, n = bs[:], 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {chr(c): b for b, c in zip(bs, cs)}
+
+
 def persona(user=""):
     who = (f"You are talking with {user}." if user else
            "You do not know who you are talking with unless they tell you.")
@@ -74,7 +87,7 @@ def dialogue_re(user=""):
     names = [r"An{1,3}t{1,3}i{1,3}\w*", "someone", "the user", "my visitor"]
     if user:
         names.append(re.escape(user))
-    return re.compile(r"\b(" + "|".join(names) + r")\W{0,3}\s*(said|asked|replied|told me|wrote|:)"
+    return re.compile(r"\b(" + "|".join(names) + r")\W{0,3}\s*(said|says|asked|replied|told me|wrote|showed|shows|:)"
                       r"|\bI (answered|replied)\b", re.I)
 
 
@@ -245,19 +258,50 @@ class Mind:
         return self._bad_ids
 
     def _ban_seqs(self):
-        """The real-event mark, in each way the tokenizer may spell it: the model can never write it, so it cannot
-        forge a memory of something that was said to it."""
+        """The real-event mark: the model can never write it, so it cannot forge a memory of something that was said
+        to it. Byte-level tokenizers spell the mark in pieces, and banning only the whole spelling let it write the
+        first piece and then something else ("��shown⟧"), which reads as a mark. So the ban starts at the shortest
+        piece that already commits to the mark's first two bytes (that blocks the rare U+27C0-27FF brackets and
+        arrows too, which a notebook does not need)."""
         if not hasattr(self, "_seqs"):
             tok, out = self.b.tok, set()
-            for pre in ("", " ", "\n", "] "):
+            inv = _unicode_to_bytes()
+            head = REAL.encode("utf-8")[:2]
+            for pre in ("", " ", "\n", "\n\n", "] "):
                 base = tok.encode(pre, add_special_tokens=False) if pre else []
                 ids = tok.encode(pre + REAL, add_special_tokens=False)
                 if ids[:len(base)] == base and len(ids) > len(base):
                     ids = ids[len(base):]
-                if ids:
-                    out.add(tuple(ids))
+                if not ids:
+                    continue
+                cut = len(ids)
+                try:                                         # byte-level BPE: find where the mark's head is complete
+                    acc = b""
+                    for k, t in enumerate(tok.convert_ids_to_tokens(ids)):
+                        acc += bytes(inv[ch] for ch in t)
+                        if head in acc:
+                            cut = k + 1
+                            break
+                except Exception:
+                    pass
+                out.add(tuple(ids[:cut]))
             self._seqs = sorted(out)
         return self._seqs
+
+    def _line_start_bad(self):
+        """Tokens that open a bracket. At the start of a line they would begin a stamp: only the code dates entries.
+        (It began writing its own stamps, [2031-07-15], [2039], and ended up writing nothing else.)"""
+        if not hasattr(self, "_lsb"):
+            tok, out = self.b.tok, set()
+            n = getattr(tok, "vocab_size", None) or len(tok)
+            for i in range(n):
+                try:
+                    if tok.decode([i]).lstrip(" ").startswith("["):
+                        out.add(i)
+                except Exception:
+                    pass
+            self._lsb = out
+        return self._lsb
 
     def _context(self, tail_tokens=None):
         """The notebook as a plain document (no chat turn, so there is no reply to finish): a short header, then the
@@ -295,7 +339,8 @@ class Mind:
                 self.entry_open = True
             self._diary(stamp)
         ctx = self._context(c.wander_tokens if wandering else None)
-        nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad(), ban_seqs=self._ban_seqs())
+        nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad(), ban_seqs=self._ban_seqs(),
+                  line_start_bad=self._line_start_bad())
         # foresee: a silent, unsteered look-ahead, thrown away
         pf, imagined = None, ""
         gain = 0.0
