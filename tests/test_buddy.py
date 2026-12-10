@@ -47,6 +47,14 @@ g1 = generate(brain, ids, 6, vec=v, gain=50.0, temp=0.0, rep_penalty=None, stop=
 assert g0 == g and g1 != g
 print("2. gain 0 changes nothing; a push changes the writing: ok")
 
+# 2b. copy blocking: if its own earlier text is the block, it cannot write any 4-token run of it again
+cont = generate(brain, ids, 12, temp=0.0, rep_penalty=None, stop=set())
+again = generate(brain, ids, 12, temp=0.0, rep_penalty=None, stop=set(), no_repeat=4, block=ids + cont)
+grams = lambda s_: {tuple(s_[i:i + 4]) for i in range(len(s_) - 3)}  # noqa: E731
+assert not (grams(list(ids[-3:]) + again) & grams(ids + cont)), "copied a 4-gram it had already written"
+assert again != cont
+print("2b. with its notebook blocked, it does not write any 4-token run of it again: ok")
+
 # 3. the gist of a text is the mean read-layer state minus the baseline; presence of a frame in itself = 1
 G = gist_states(brain, ids, 10)
 cfg = Config()

@@ -46,8 +46,15 @@ python3.13 lilbuddy.py                wakes it up and opens http://127.0.0.1:786
   notebook for it to think about.
 - **Threads**: what it has been thinking about. A thread can be active, unfinished (put aside), exhausted (it looped
   or ran dry), or returned to (↺).
-- **Controls**: pause thinking, foresight on/off, push strength, pace (seconds between thoughts; raise it if the GPU
-  should rest).
+- **Controls**:
+  - **think**: pause or resume its private thinking (it still answers when asked).
+  - **foresight**: the silent look-ahead before each thought. Off = it never looks ahead, so it never steers.
+  - **push** (0–1): the strongest pull back toward its frame, used only when the foreseen future drifts below the tick
+    (0.6). 0 = it never steers and drifts freely; higher = it holds its thread harder, and above ~0.8 the writing can
+    get stiff or strange. It does not change how often it thinks.
+  - **pace**: seconds of rest between thoughts. It only sets how fast it thinks and how hard the GPU works; it does not
+    change what it thinks.
+  - **imagined futures**: show or hide the discarded look-aheads.
 
 ## How it works
 
@@ -73,6 +80,18 @@ One thought (~40 tokens) at a time, while nobody is talking to it (`buddy/mind.p
 
 When you speak, its reply prompt holds its current frame, its last private thoughts and its unfinished threads, so
 "what were you thinking about?" has a true answer. The exchange is written into its notebook and becomes a new thread.
+
+**It must not copy itself** (learned on the first real run, Dec 10). With its own past thoughts in its context, Qwen
+copied them: the same paragraph ("I try to be kind, even when I don't know why…") came back thread after thread, and
+its replies recited it. Copying raised the frame's presence to 1.0, so it never steered away, and the loop locked in.
+It was not tiredness; it was the opposite, a self-confirming groove. Fixes:
+- no 6-token run already in its notebook (or in its earlier replies, when it answers) may be written again;
+- the thinking tags (`<think>`, `</think>`) are never written (Qwen used them to "restart" when it felt done);
+- wandering reads only the last 200 tokens of the notebook;
+- frame labels are read against its **habit**, a running mean of its own thought gists, so the shared "first-person
+  notebook" voice stops filling every label;
+- each thought shows **same**: how much its gist resembles the previous thought's. A long run near 1 means it is
+  circling.
 
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.

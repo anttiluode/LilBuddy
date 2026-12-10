@@ -203,7 +203,9 @@ function render(st) {
       }
       const pf = th.presence_foreseen == null ? "" : `foreseen ${th.presence_foreseen.toFixed(2)}`;
       html += `<div class="thought"><div class="meta"><span>${esc(th.kind)}</span><span>${pf}</span>` +
-        `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span></div>` +
+        `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span>` +
+        (th.sameness == null ? "" : `<span title="how much this thought's gist resembles the previous one">same ${th.sameness.toFixed(2)}</span>`) +
+        `</div>` +
         `<div class="txt">${tokens(th.tokens)}</div>` +
         (showImag && th.imagined ? `<div class="imag"><b>imagined, discarded</b>${esc(th.imagined)}</div>` : "") + `</div>`;
     }

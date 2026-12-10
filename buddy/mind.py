@@ -62,6 +62,9 @@ class Config:
     notebook_tokens = 700 # notebook context kept for thinking
     pace = 1.0            # seconds between thoughts
     reply_tokens = 220
+    no_repeat = 6         # no 6-token sequence from its own notebook / earlier replies may be written again
+    habit = 0.1           # how fast its habit (running mean of its thought gists) follows it
+    wander_tokens = 200   # notebook context while wandering (short: less of the old thread to copy)
 
 
 def rep3(toks):
@@ -93,6 +96,8 @@ class Mind:
         self.cur = None                    # current thread id
         self.D = None                      # current frame (device tensor)
         self.prev_concepts = None
+        self.prev_G = None
+        self.habit = None                  # running mean of its own thought gists (what it usually thinks)
         self.stale = 0
         self.wander_left = 0
         self.new_threads = 0
@@ -180,14 +185,29 @@ class Mind:
         return False
 
     # ------------------------------------------------------------------ thinking
-    def _context(self):
+    def _bad(self):
+        """Tokens it never writes: the thinking tags (Qwen restarts its answer with </think> when it feels done)."""
+        if not hasattr(self, "_bad_ids"):
+            out = set()
+            for s_ in ("<think>", "</think>"):
+                try:
+                    i = self.b.tok.convert_tokens_to_ids(s_)
+                    if isinstance(i, int) and i >= 0 and i != getattr(self.b.tok, "unk_token_id", None):
+                        out.add(i)
+                except Exception:
+                    pass
+            self._bad_ids = out
+        return self._bad_ids
+
+    def _context(self, tail_tokens=None):
         """Notebook prompt + the tail of the notebook, as token ids (assistant turn = the notebook)."""
         from ss.model_io import build
         tok = self.b.tok
         tail = self.notebook
         ids = tok.encode(tail, add_special_tokens=False) if tail else []
-        if len(ids) > self.cfg.notebook_tokens:
-            tail = tok.decode(ids[-self.cfg.notebook_tokens:])
+        n_keep = tail_tokens or self.cfg.notebook_tokens
+        if len(ids) > n_keep:
+            tail = tok.decode(ids[-n_keep:])
             m = re.search(r"[.!?\n]\s", tail)                 # start at a sentence boundary
             if m and m.end() < len(tail) // 2:
                 tail = tail[m.end():]
@@ -206,14 +226,15 @@ class Mind:
     def _think(self):
         c = self.cfg
         wandering = self.wander_left > 0
-        ctx = self._context()
+        ctx = self._context(c.wander_tokens if wandering else None)
+        nr = dict(no_repeat=c.no_repeat, block=ctx, bad=self._bad())
         # foresee: a silent, unsteered look-ahead, thrown away
         pf, imagined = None, ""
         gain = 0.0
         if self.foresight and not wandering:
             with self.lock:
                 self.status = "foreseeing"
-            im = generate(self.b, ctx, c.imagine, temp=0.0, should_stop=lambda: not self.inbox.empty())
+            im = generate(self.b, ctx, c.imagine, temp=0.0, should_stop=lambda: not self.inbox.empty(), **nr)
             if im:
                 G = gist_states(self.b, ctx + im, len(ctx))
                 pf = self._presence(G, self.D)
@@ -231,7 +252,7 @@ class Mind:
             with self.lock:
                 self.live.append((self.b.tok.decode([t]), g))
         toks = generate(self.b, ctx, c.chunk, vec=vec, gain=gain, temp=c.wander_temp if wandering else c.temp,
-                        top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty())
+                        top_p=c.top_p, on_token=on_tok, should_stop=lambda: not self.inbox.empty(), **nr)
         if not toks:
             with self.lock:
                 self.live = []
@@ -244,6 +265,9 @@ class Mind:
         novelty = 1.0 if self.prev_concepts is None else \
             1 - len(set(concepts) & set(self.prev_concepts)) / max(1, len(set(concepts) | set(self.prev_concepts)))
         self.prev_concepts = concepts
+        same = None if self.prev_G is None else float((G * self.prev_G).sum() / (G.norm() * self.prev_G.norm() + 1e-9))
+        self.prev_G = G
+        self.habit = G.clone() if self.habit is None else (1 - c.habit) * self.habit + c.habit * G
         with self.lock:
             self.notebook += text
             th = next(t for t in self.threads if t["id"] == self.cur)
@@ -254,7 +278,8 @@ class Mind:
                                   "tokens": [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
                                   "presence_foreseen": None if pf is None else round(pf, 3),
                                   "presence": round(p, 3), "gain": round(gain, 3), "concepts": concepts,
-                                  "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3)})
+                                  "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3),
+                                  "sameness": None if same is None else round(same, 3)})
             self.live = []
             if not wandering and p > 0.5:
                 self.D = (1 - c.beta) * self.D + c.beta * G        # the frame changes less than its contents
@@ -295,7 +320,10 @@ class Mind:
 
     # ------------------------------------------------------------------ threads
     def _label(self, D):
-        """The frame as words: top J-lens words of (baseline + D)."""
+        """The frame as words: the J-lens words of the frame minus its habit (what it usually thinks about, so the
+        shared 'first-person notebook' voice does not fill every label), on top of the baseline."""
+        if self.habit is not None:
+            D = D - self.habit.to(D.device)
         w = self.b.reader.frame((self.b.mu + D)[None].float(), 6)[2]
         return w
 
@@ -326,12 +354,14 @@ class Mind:
     def _chat_ids(self, msg):
         tok = self.b.tok
         cur = next((t for t in self.threads if t["id"] == self.cur), None)
-        recent = "".join(t_ for th in self.thoughts[-3:] for t_, _ in th["tokens"]).strip()
+        recent = "".join(t_ for th in self.thoughts[-2:] for t_, _ in th["tokens"]).strip()
         unfinished = [t["label"] for t in self.threads if t["status"] == "unfinished"][-5:]
         system = (PERSONA + "\n\nYour current frame of mind: " + (cur["label"] if cur else "none") +
                   "\nYour most recent private thoughts (only you can see these unless you share them): "
-                  + (recent[-900:] or "none yet") +
-                  "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none"))
+                  + (recent[-400:] or "none yet") +
+                  "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none") +
+                  "\nAnswer Antti directly and freshly. Do not recite your notes or repeat your earlier replies; "
+                  "mention your thoughts only if he asks or they help.")
         msgs = [{"role": "system", "content": system}]
         for c in self.chat[-8:]:
             msgs.append({"role": "user" if c["role"] == "user" else "assistant", "content": c["text"]})
@@ -355,8 +385,11 @@ class Mind:
         def on_tok(t, g):
             with self.lock:
                 self.chat[-1]["text"] += self.b.tok.decode([t])
+        tok = self.b.tok
+        prior = " ".join(c["text"] for c in self.chat[:-1] if c["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
         toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
-                        stop=self.b.stops)
+                        stop=self.b.stops, no_repeat=self.cfg.no_repeat,
+                        block=tok.encode(prior, add_special_tokens=False), bad=self._bad())
         reply = self.b.tok.decode(toks).strip()
         with self.lock:
             self.chat[-1]["text"] = reply
