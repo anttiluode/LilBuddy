@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--no_browser", action="store_true")
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--user", default="", help="name of the person talking to it (default: it does not know)")
     a = ap.parse_args()
     if a.smoke:
         a.device, a.dtype = "cpu", "float32"
@@ -46,6 +47,7 @@ def main():
     from buddy.mind import Mind, Config
     brain = load(a)
     cfg = Config()
+    cfg.user = a.user
     if a.smoke:
         cfg.chunk, cfg.imagine, cfg.max_chunks, cfg.pace, cfg.reply_tokens = 10, 6, 3, 0.0, 12
     mind = Mind(brain, cfg, a.state)

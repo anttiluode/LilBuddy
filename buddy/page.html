@@ -197,7 +197,7 @@ const asText = {
     return out.join("\n").trim();
   },
   chat(st) {
-    return st.chat.map(c => `${c.role === "user" ? (c.tell ? "Antti (showed)" : "Antti") : "LilBuddy"} · ${c.t || ""}\n${c.text}`).join("\n\n");
+    return st.chat.map(c => `${c.role === "user" ? (c.tell ? `${st.user || "You"} (showed)` : (st.user || "You")) : "LilBuddy"} · ${c.t || ""}\n${c.text}`).join("\n\n");
   },
   threads(st) {
     return st.threads.map(t => `${t.id}. ${t.label} — ${t.status}${t.returns ? ", returned " + t.returns + "x" : ""}, ${t.chunks} thoughts, started ${t.started}`).join("\n");
@@ -258,7 +258,7 @@ function render(st) {
         `<span>push ${th.gain.toFixed(2)}</span><span>present ${th.presence.toFixed(2)}</span>` +
         (th.sameness == null ? "" : `<span title="how much this thought's gist resembles the previous one">same ${th.sameness.toFixed(2)}</span>`) +
         (th.ended_entry ? `<span title="it chose to end here; the next thought opens a new entry">· ended the entry</span>` : "") +
-        (th.dialogue ? `<span class="dlg" title="Antti speaks in this thought, but LilBuddy wrote it: an imagined conversation. Real ones are marked ⟦heard⟧ in its notebook, a mark it cannot write.">· imagined conversation</span>` : "") +
+        (th.dialogue ? `<span class="dlg" title="Someone speaks in this thought, but LilBuddy wrote it: an imagined conversation. Real ones are marked ⟦heard⟧ in its notebook, a mark it cannot write.">· imagined conversation</span>` : "") +
         `</div>` +
         `<div class="txt">${tokens(th.tokens)}</div>` +
         (showImag && th.imagined ? `<div class="imag"><b>imagined, discarded</b>${esc(th.imagined)}</div>` : "") + `</div>`;

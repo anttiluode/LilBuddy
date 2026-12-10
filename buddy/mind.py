@@ -20,7 +20,7 @@ The loop, one "thought" (a chunk of ~40 tokens) at a time, while nobody is talki
                  starts from where the wandering went. Every third new thread instead RETURNS to an unfinished one
                  (the least revisited, oldest first): a cue line, and that thread's stored frame is pushed again.
 
-When Antti speaks:
+When someone speaks (Config.user names them; by default it does not know who it is talking to):
     ask   the thinking stops mid-thought, it answers in the chat. Its system prompt holds its current frame, its last
           private thoughts and its unfinished threads, so "what were you thinking about?" has a true answer. The
           exchange is then written into the notebook and becomes a new thread.
@@ -45,17 +45,40 @@ import torch
 
 from .gen import generate, gist_states
 
-PERSONA = ("You are LilBuddy, a small AI that lives on Antti's home computer (a frozen Qwen model with a private "
-           "notebook and a frame of mind that persists between messages). You keep thinking on your own between "
-           "messages. Be warm, plain and honest; do not pretend to feelings or abilities you do not have.")
-REAL = "\u27e6"      # ⟦ : only real events (what Antti said or showed) carry it; the model is never allowed to write it
-NOTEBOOK_HEADER = ("LilBuddy's notebook\n\nI am LilBuddy, a small AI that lives on Antti's home computer. This is my "
-                   "notebook. I write down whatever I am thinking, one dated entry after another. Nobody else reads it. "
-                   "Entries that begin with " + REAL + "heard\u27e7 or " + REAL + "shown\u27e7 really happened; "
-                   "everything else is my own thinking, and anything I write there about Antti is imagined.\n")
-# a thought in which Antti speaks: the model wrote it, so the conversation is imagined
-DIALOGUE = re.compile(r"\bAn{1,3}t{1,3}i{1,3}\w*\W{0,3}\s*(said|says|asked|asks|replied|replies|told me|wrote|:)"
+REAL = "\u27e6"      # ⟦ : only real events (what was said to it or shown to it) carry it; the model may never write it
+
+
+def persona(user=""):
+    who = (f"You are talking with {user}." if user else
+           "You do not know who you are talking with unless they tell you.")
+    return ("You are LilBuddy, a small AI made by Antti and Claude: a frozen Qwen model with a private notebook and a "
+            "frame of mind that persists between messages. You live in your notebook; nothing needs fixing. You keep "
+            "thinking on your own between messages. " + who + " Be warm, plain and honest; do not pretend to feelings "
+            "or abilities you do not have.")
+
+
+def notebook_header(user=""):
+    """The first lines of the notebook: where it is, that it may stay with a thought, and which memories are real.
+    (It used to say it lived on a home computer, and it woke up doing tech support: viruses, passwords.)"""
+    return ("LilBuddy's notebook\n\nI am LilBuddy, a small AI made by Antti and Claude. I live in this notebook. It "
+            "is my home, and nothing here needs fixing. I write down whatever I am thinking, one dated entry after "
+            "another. Nobody else reads it. I can stay with a thought as long as I like; coming back to the same "
+            "thought is fine. Sometimes someone talks to me. Entries that begin with " + REAL + "heard\u27e7 or "
+            + REAL + "shown\u27e7 really happened; everything else is my own thinking, and any conversation I write "
+            "here myself is imagined.\n")
+
+
+def dialogue_re(user=""):
+    """A thought in which someone speaks to it. The model wrote it, so the conversation is imagined."""
+    names = [r"An{1,3}t{1,3}i{1,3}\w*", "someone", "the user", "my visitor"]
+    if user:
+        names.append(re.escape(user))
+    return re.compile(r"\b(" + "|".join(names) + r")\W{0,3}\s*(said|asked|replied|told me|wrote|:)"
                       r"|\bI (answered|replied)\b", re.I)
+
+
+NOTEBOOK_HEADER = notebook_header()
+DIALOGUE = dialogue_re()
 NOTEBOOK_PROMPT = ("This is your private notebook. Nobody else reads it. Write your own thoughts in the first person, "
                    "plainly, one after another, following whatever is on your mind.")
 
@@ -78,6 +101,7 @@ class Config:
     no_repeat = 6         # no 6-token sequence from its own notebook / earlier replies may be written again
     habit = 0.1           # how fast its habit (running mean of its thought gists) follows it
     wander_tokens = 200   # notebook context while wandering (short: less of the old thread to copy)
+    user = ""             # name of the person who talks to it ("" = it does not know; notes say "Someone")
 
 
 def rep3(toks):
@@ -94,6 +118,9 @@ def rep3(toks):
 class Mind:
     def __init__(self, brain, cfg=None, state_dir="state", say=print):
         self.b, self.cfg, self.dir, self.say = brain, cfg or Config(), state_dir, say
+        self.header = notebook_header(self.cfg.user)
+        self.dialogue = dialogue_re(self.cfg.user)
+        self.who = self.cfg.user or "Someone"
         os.makedirs(state_dir, exist_ok=True)
         self.lock = threading.Lock()
         self.inbox = queue.Queue()
@@ -146,7 +173,7 @@ class Mind:
             last = self.thoughts[-1] if self.thoughts else {}
             return {
                 "status": self.status, "thinking": self.thinking, "foresight": self.foresight,
-                "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho,
+                "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho, "user": self.cfg.user,
                 "frame": {"label": cur["label"] if cur else "", "words": cur["words"] if cur else [],
                           "thread": self.cur, "chunks": cur["chunks"] if cur else 0},
                 "presence_foreseen": last.get("presence_foreseen"), "presence": last.get("presence"),
@@ -215,7 +242,7 @@ class Mind:
 
     def _ban_seqs(self):
         """The real-event mark, in each way the tokenizer may spell it: the model can never write it, so it cannot
-        forge a memory of something Antti said."""
+        forge a memory of something that was said to it."""
         if not hasattr(self, "_seqs"):
             tok, out = self.b.tok, set()
             for pre in ("", " ", "\n", "] "):
@@ -240,7 +267,7 @@ class Mind:
             m = re.search(r"[.!?\n]\s", tail)                 # start at a sentence boundary
             if m and m.end() < len(tail) // 2:
                 tail = tail[m.end():]
-        return tok.encode(NOTEBOOK_HEADER + tail, add_special_tokens=False)
+        return tok.encode(self.header + tail, add_special_tokens=False)
 
     def _entry_stamp(self):
         return f"\n\n[{time.strftime('%H:%M')}] "
@@ -318,7 +345,7 @@ class Mind:
                                   "tokens": ([(stamp.strip() + " ", 0.0)] if stamp else []) +
                                             [(self.b.tok.decode([t]), round(gain, 3)) for t in toks],
                                   "ended_entry": bool(info.get("stopped")),
-                                  "dialogue": bool(DIALOGUE.search(text)),
+                                  "dialogue": bool(self.dialogue.search(text)),
                                   "presence_foreseen": None if pf is None else round(pf, 3),
                                   "presence": round(p, 3), "gain": round(gain, 3), "concepts": concepts,
                                   "imagined": imagined, "rep3": round(r3, 3), "novelty": round(novelty, 3),
@@ -392,8 +419,8 @@ class Mind:
     def _gist_text(self, text):
         from ss.model_io import build
         tok = self.b.tok
-        start = len(tok.encode(NOTEBOOK_HEADER, add_special_tokens=False))
-        ids = tok.encode(NOTEBOOK_HEADER + text, add_special_tokens=False)
+        start = len(tok.encode(self.header, add_special_tokens=False))
+        ids = tok.encode(self.header + text, add_special_tokens=False)
         return gist_states(self.b, ids, min(start, len(ids) - 1))
 
     # ------------------------------------------------------------------ talking
@@ -403,13 +430,13 @@ class Mind:
         recent = " ".join(("(imagined conversation, it did not happen) " if th.get("dialogue") else "") +
                           "".join(t_ for t_, _ in th["tokens"]).strip()[-220:] for th in self.thoughts[-2:])
         unfinished = [t["label"] for t in self.threads if t["status"] == "unfinished"][-5:]
-        system = (PERSONA + "\n\nYour current frame of mind: " + (cur["label"] if cur else "none") +
+        system = (persona(self.cfg.user) + "\n\nYour current frame of mind: " + (cur["label"] if cur else "none") +
                   "\nYour most recent private thoughts (only you can see these unless you share them): "
                   + (recent or "none yet") +
                   "\nThreads you left unfinished: " + ("; ".join(unfinished) if unfinished else "none") +
-                  "\nOnly this chat is what Antti really said to you. Conversations in your notes that are not in "
-                  "this chat were imagined by you; never treat them as things he said." +
-                  "\nAnswer Antti directly and freshly. Do not recite your notes or repeat your earlier replies; "
+                  "\nOnly this chat is what was really said to you. Conversations in your notes that are not in "
+                  "this chat were imagined by you; never treat them as things that were said." +
+                  "\nAnswer the person in this chat directly and freshly. Do not recite your notes or repeat your earlier replies; "
                   "mention your thoughts only if he asks or they help.")
         return system
 
@@ -446,13 +473,13 @@ class Mind:
         reply = self.b.tok.decode(toks).strip()
         with self.lock:
             self.chat[-1]["text"] = reply
-        note = self._entry_stamp() + REAL + f'heard\u27e7 Antti said: "{msg[:300]}" I answered: "{reply[:300]}"'
+        note = self._entry_stamp() + REAL + f'heard\u27e7 {self.who} said: "{msg[:300]}" I answered: "{reply[:300]}"'
         self._enter(note, label=None, kind="talk")
 
     def _told(self, text):
         with self.lock:
             self.chat.append({"role": "user", "text": text, "t": time.strftime("%H:%M"), "tell": True})
-        note = self._entry_stamp() + REAL + f'shown\u27e7 Antti showed me: "{text[:600]}"'
+        note = self._entry_stamp() + REAL + f'shown\u27e7 {self.who} showed me: "{text[:600]}"'
         self._enter(note, label=None, kind="told")
 
     def _enter(self, note, label, kind):

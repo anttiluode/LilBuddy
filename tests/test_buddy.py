@@ -111,6 +111,7 @@ assert generate(brain, ids, 1, temp=0.0, ban_seqs=[(ids[-1] + 1, t0)])[0] == t0 
 assert tuple(brain.tok.encode(REAL, add_special_tokens=False)) in set(m._ban_seqs())
 assert DIALOGUE.search('[14:20] Anttti said, "what is your favorite food?" I answered: pasta')
 assert not DIALOGUE.search("I keep thinking about how a dragonfly predicts the path of its prey.")
+assert "Someone said" in m.notebook and "home computer" not in m.header and "nothing here needs fixing" in m.header
 m.thoughts[-1]["dialogue"] = True
 assert "imagined conversation" in m._reply_system() and m._chat_ids("hi")
 print("5b. only real events carry the mark; imagined conversations are flagged: ok")

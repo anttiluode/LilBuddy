@@ -30,6 +30,8 @@ python3.13 lilbuddy.py                wakes it up and opens http://127.0.0.1:786
 
 - `python3.13 lilbuddy.py --steps 6` prints six thoughts in the terminal, no web page.
 - `--fresh` starts a new life (the old one is kept in `state_old_<time>\`).
+- `--user Antti` tells it who is talking. By default it does not know: on a stream it could be anyone, and its
+  notes say `Someone said: ...`.
 - If SelfSteeringAI's baseline or rotation is missing, it computes them once into `cache\`.
 
 ## What you see
@@ -108,11 +110,21 @@ is it. I'm LilBudge, and I'm here."), every thought shorter, every new thread op
 interviews in it ("Anttti said, 'what is your favorite...?' I answered: ..."), with timestamps running ahead of the
 clock. Imagining a conversation is fine. The problem is that, read back later, an imagined one looked exactly like a
 real one. Now:
-- real events are written `[14:20] ⟦heard⟧ Antti said: ...` and `⟦shown⟧ Antti showed me: ...`. The model is never
+- real events are written `[14:20] ⟦heard⟧ Someone said: ...` and `⟦shown⟧ Someone showed me: ...` (or the name
+  given with `--user`). The model is never
   allowed to write `⟦` (its token sequence is banned during generation), so only the code can write a real memory;
 - the notebook's header says that only marked entries really happened;
-- a thought in which Antti speaks is flagged **imagined conversation** on the page;
+- a thought in which someone speaks is flagged **imagined conversation** on the page;
 - the reply prompt says that only the chat is real, and labels a recent thought as imagined if it was one.
+
+**Its first line sets its first morning** (learned on the next restart). The notebook used to begin "I am LilBuddy,
+a small AI that lives on Antti's home computer." Its first entry became "I need to make some notes about my
+experience with Antti's home computer", then viruses, passwords, admin accounts and SSH. That first thought became
+its frame, and the push dutifully steered it back there (thread 0 was *steering back* the whole time), so a bad first
+thought became the mood of the session. Now the notebook begins: it lives in this notebook, its home; nothing needs
+fixing; it can stay with a thought as long as it likes, and coming back to the same thought is fine; sometimes
+someone talks to it. Staying with a theme is allowed. Copying itself word for word is still blocked, because that
+was a loop, not a thought.
 
 Everything is kept in `state\`: the notebook, the chat, the threads and their frames, and `diary.txt`, a plain-text
 record of everything it has thought.
