@@ -9,6 +9,9 @@ It is a frozen Qwen3-1.7B (nothing is trained) with a private notebook it writes
 thread when it sees itself about to drift. You can ask it things, show it things, or leave it alone and watch where its
 thoughts go. It remembers its life across restarts.
 
+**To just run it, use [LilBuddy2](https://github.com/anttiluode/LilBuddy2)**: the same LilBuddy in one repo, with the
+lens pack downloaded from Hugging Face. This repo is the workshop: how it was built, and how the pack is made.
+
 Not a claim of consciousness, not a competitor to frontier models: a different way of running an existing small model,
 built only from pieces measured in the repos next to this one.
 
