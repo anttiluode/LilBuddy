@@ -1,5 +1,7 @@
 # LilBuddy
 
+EDIT: https://github.com/anttiluode/LilBuddy2/ easy install
+
 ![pic](lil.png)
 
 A small AI on your own computer that keeps thinking between messages, and that you can watch think.
