@@ -164,7 +164,7 @@ if br and brain.tok.decode(br[-1:]).endswith("["):                       # after
     pb = ids + br[-1:]
     t2 = generate(brain, pb, 1, temp=0.0)[0]
     assert generate(brain, pb, 1, temp=0.0, after_bad=[("[", {t2})])[0] != t2
-assert all("(" not in ln for ln in m.notebook.split("Coming back to something I was thinking about earlier")[1:2])
+assert "thinking about earlier (" not in m.notebook                     # the return cue quotes, it no longer labels
 print("5c. the mark is banned from its first committed piece; no bracket right after a newline: ok")
 
 # 5d. it may speak on its own: the model's keep / tell / ask choice, rate-limited; an ask waits for the answer
@@ -224,5 +224,44 @@ assert post("/control", {"dose": 0.3, "think": False})["ok"] and m2.cfg.dose == 
 assert post("/say", {"text": "hi", "mode": "ask"})["ok"] and not m2.inbox.empty()
 srv.shutdown()
 print("8. web server: page, state, say, control: ok")
+
+# 8b. public mode: controls closed, messages rate-limited per visitor
+import urllib.error  # noqa: E402
+srv = serve(m2, port=0, public=True)
+base = f"http://127.0.0.1:{srv.server_address[1]}"
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+assert json.loads(urllib.request.urlopen(base + "/state").read())["public"] is True
+
+
+def code(p, body):
+    try:
+        post(p, body)
+        return 200
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+while not m2.inbox.empty():
+    m2.inbox.get_nowait()
+assert code("/control", {"think": True}) == 403 and not m2.thinking
+assert code("/say", {"text": "x" * 5000}) == 200 and len(m2.inbox.get_nowait()[1]) == 600
+assert code("/say", {"text": "again"}) == 429                           # same visitor, too soon
+srv.shutdown()
+print("8b. public mode: controls closed, long messages cut, one message per visitor per 20 s: ok")
+
+# 9. a pack (export_pack.py) gives the same brain without the lens or caches
+from buddy.pack import export  # noqa: E402
+from buddy.brain import load_from_pack  # noqa: E402
+pk = os.path.join(d, "t.pack.pt")
+export(brain, "smoke", pk)
+pb = load_from_pack(pk, say=lambda s: None, model=brain.model, tok=brain.tok)
+H = torch.randn(3, brain.mu.shape[0])
+assert torch.allclose(pb.reader.z(H), brain.reader.z(H), atol=1e-2)
+assert pb.l_read == brain.l_read and pb.l_steer == brain.l_steer and abs(pb.hbar - brain.hbar) < 1e-6
+assert torch.allclose(pb.R.cpu(), brain.R.cpu()) and torch.allclose(pb.mu.cpu(), brain.mu.cpu())
+mp = Mind(pb, cfg, os.path.join(d, "pk"), say=lambda s: None)
+mp.step()
+assert mp.thoughts and mp.thoughts[-1]["concepts"]
+print("9. a pack loads the same readout, rotation and baseline, and the mind runs on it: ok")
 shutil.rmtree(d, ignore_errors=True)
 print("all checks passed")

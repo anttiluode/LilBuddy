@@ -34,6 +34,27 @@ python3.13 lilbuddy.py                wakes it up and opens http://127.0.0.1:786
   notes say `Someone said: ...`.
 - If SelfSteeringAI's baseline or rotation is missing, it computes them once into `cache\`.
 
+## Put it on Hugging Face
+
+A Space runs one shared LilBuddy: everyone who visits talks to the same one. Visitors cannot change its controls,
+and messages are limited to one per visitor every 20 seconds (`--public`).
+
+1. On your own machine, write the pack. This is everything LilBuddy reads from the lens and baseline, in one file
+   (about 130 MB instead of the lens's gigabytes):
+   `python export_pack.py` → `pack/Qwen3-1.7B.pack.pt`
+2. Create a new Space on huggingface.co with the **Docker** SDK (blank template).
+3. Upload three files to it: `space/Dockerfile`, `space/README.md` and `pack/Qwen3-1.7B.pack.pt`, all at the top
+   level of the Space.
+
+The Space then builds: it installs torch and transformers, clones LilBuddy and SelfSteeringAI from GitHub, downloads
+Qwen3-1.7B from the hub and starts. To get newer LilBuddy code later, use *Factory rebuild* in the Space's settings.
+
+Hardware: on the free CPU it runs, but slowly (light mode: shorter thoughts, a few tokens a second, so a thought
+takes tens of seconds and a reply about a minute). A small GPU (T4) makes it as lively as at home. Without
+persistent storage it starts a new life on every restart; with it, it keeps its notebook in `/data`.
+
+You can try the same mode at home: `python lilbuddy.py --pack pack/Qwen3-1.7B.pack.pt --public`.
+
 ## What you see
 
 - **Current frame**: the gist of the thread it is on, shown as the J-lens words that stand out in it. Under it, three

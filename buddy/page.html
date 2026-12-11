@@ -88,6 +88,9 @@ button:hover { filter: brightness(1.05); }
   .dlg { color: #c77d1a; font-weight: 600; }
 .split { font-size: 13px; color: var(--muted); margin: 6px 0 10px; display: grid; gap: 2px; }
 .split b { color: var(--ink, inherit); font-weight: 600; display: inline-block; min-width: 46px; }
+[hidden] { display: none !important; }
+.pubnote { font-size: 13px; color: var(--muted); }
+#input.refused { outline: 2px solid #c77d1a; }
 </style>
 </head>
 <body>
@@ -95,11 +98,12 @@ button:hover { filter: brightness(1.05); }
   <h1>LilBuddy</h1>
   <span id="status" class="pill">connecting</span>
   <div class="controls">
-    <label><input type="checkbox" id="think" checked> think</label>
-    <label><input type="checkbox" id="foresight" checked> foresight</label>
-    <label title="after each thought it may choose, by itself, to tell or ask you something"><input type="checkbox" id="speak" checked> may speak</label>
-    <label>push <input type="range" id="dose" min="0" max="1" step="0.05"><span id="doseV"></span></label>
-    <label>pace <input type="range" id="pace" min="0" max="10" step="0.5"><span id="paceV"></span>s</label>
+    <span id="publicNote" class="pubnote" hidden title="Everyone who visits talks to the same LilBuddy and sees the same thoughts. One message per visitor every 20 seconds.">a shared LilBuddy: everyone here talks to the same one</span>
+    <label class="ctl"><input type="checkbox" id="think" checked> think</label>
+    <label class="ctl"><input type="checkbox" id="foresight" checked> foresight</label>
+    <label class="ctl" title="after each thought it may choose, by itself, to tell or ask you something"><input type="checkbox" id="speak" checked> may speak</label>
+    <label class="ctl">push <input type="range" id="dose" min="0" max="1" step="0.05"><span id="doseV"></span></label>
+    <label class="ctl">pace <input type="range" id="pace" min="0" max="10" step="0.5"><span id="paceV"></span>s</label>
     <label><input type="checkbox" id="showImag" checked> imagined futures</label>
     <button class="copy" data-copy="all" title="Copy frame, thoughts, conversation and threads">copy all</button>
   </div>
@@ -159,10 +163,16 @@ $("stream").addEventListener("scroll", e => {
 function post(path, body) {
   return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
 }
+const PH = $("input").placeholder;
 function say(mode) {
   const t = $("input").value.trim(); if (!t) return;
-  post("/say", {text: t, mode}); $("input").value = "";
+  post("/say", {text: t, mode}).then(async r => {
+    if (r.ok) { $("input").value = ""; $("input").placeholder = PH; return; }
+    let msg = "not sent"; try { msg = (await r.json()).error || msg; } catch (e) {}
+    $("input").placeholder = msg; flashInput();
+  });
 }
+function flashInput() { const el = $("input"); el.classList.add("refused"); setTimeout(() => el.classList.remove("refused"), 1500); }
 $("ask").onclick = () => say("ask");
 $("tell").onclick = () => say("tell");
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); say("ask"); } });
@@ -239,6 +249,10 @@ function render(st) {
     $("think").checked = st.thinking; $("foresight").checked = st.foresight; $("speak").checked = st.speak;
     $("dose").value = st.dose; $("doseV").textContent = st.dose; $("pace").value = st.pace; $("paceV").textContent = st.pace;
     controlsInit = true;
+    if (st.public) {
+      document.querySelectorAll(".ctl").forEach(el => el.hidden = true);
+      $("publicNote").hidden = false;
+    }
   }
   $("rhoTick").style.left = Math.min(100, st.rho * 100) + "%";
   $("frameLabel").textContent = st.frame.label || "…";

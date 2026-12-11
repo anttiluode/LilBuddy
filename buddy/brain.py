@@ -21,13 +21,11 @@ import torch
 class Brain:
     """model, tokenizer, the J-lens reader, the rotation, and where to read and push."""
 
-    def __init__(self, model, tok, kit, R, say):
-        self.model, self.tok, self.kit, self.R = model, tok, kit, R
-        self.reader = kit.reader
-        self.l_read, self.l_steer, self.hbar = kit.l_read, kit.l_steer, kit.hbar
-        self.mu = kit.hm_read
-        self.dev = kit.dev
-        self.stops = kit.stops
+    def __init__(self, model, tok, reader, R, l_read, l_steer, hbar, mu, stops, say):
+        self.model, self.tok, self.reader, self.R = model, tok, reader, R
+        self.l_read, self.l_steer, self.hbar, self.mu = l_read, l_steer, hbar, mu
+        self.dev = next(model.parameters()).device
+        self.stops = stops
         self.say = say
 
 
@@ -85,4 +83,22 @@ def load(a, say=print):
         R = r["R"].float().to(kit.dev)
         say(f"  fitted on {n} words, cos {r['fit_raw']:.2f} -> {r['fit_cos']:.2f}; saved {rp}")
     kit.lens.drop()
-    return Brain(model, tok, kit, R, say)
+    return Brain(model, tok, kit.reader, R, kit.l_read, kit.l_steer, kit.hbar, kit.hm_read, kit.stops, say)
+
+
+def load_from_pack(path, say=print, model=None, tok=None, device="cpu", dtype="float32"):
+    """Everything from a pack file (buddy/pack.py) plus the model from the hub: no lens, no baseline run."""
+    from ss.model_io import load as load_model, stop_ids
+    from .pack import read, PackReader
+    p = read(path)
+    if model is None and p["model"] == "smoke":                # the plumbing check: tiny random model
+        from ss import smoke
+        model, tok, _, _ = smoke.setup()
+    if model is None:
+        say(f"loading {p['model']} ({device}, {dtype}) ...")
+        model, tok = load_model(p["model"], device, dtype)
+    dev = next(model.parameters()).device
+    reader = PackReader(p, dev)
+    say(f"  pack {path}: read layer {p['l_read']}, push layer {p['l_steer']}, {len(reader.ids)} readout words")
+    return Brain(model, tok, reader, p["R"].float().to(dev), p["l_read"], p["l_steer"], p["hbar"],
+                 p["mu_read"].to(dev), stop_ids(tok), say)
